@@ -26,3 +26,5 @@ _*.md
 /test-results/
 
 !scripts/ui_dependencies.py
+
+**/*/__pycache__
