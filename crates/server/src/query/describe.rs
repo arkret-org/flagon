@@ -22,10 +22,12 @@ use crate::config::AppConfig;
 use crate::state::AppState;
 
 pub(crate) const SUPPORTED_OPERATION_BUNDLES: &[&str] = &[
-    arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_DESCRIBE_V1,
     arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1,
 ];
 pub(crate) fn supports_http_operation(operation: arkret_wire::ServiceOperationId) -> bool {
+    if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation_id {
+        return true;
+    }
     SUPPORTED_OPERATION_BUNDLES
         .iter()
         .copied()
@@ -268,7 +270,6 @@ mod tests {
         assert_eq!(
             value["supported_operation_bundles"],
             json!([
-                "ak.operation_bundle.directory_service.describe.v1",
                 "ak.operation_bundle.directory_service.public_read.v1"
             ])
         );
@@ -294,7 +295,6 @@ mod tests {
             supported_profiles: vec!["ak.profile.directory_service.v1".to_owned()],
             profile_bindings: BTreeMap::new(),
             supported_operation_bundles: vec![
-                "ak.operation_bundle.directory_service.describe.v1".to_owned(),
                 "ak.operation_bundle.directory_service.public_read.v1".to_owned(),
             ],
             transport_bindings: vec![TransportBinding::HttpJson {
