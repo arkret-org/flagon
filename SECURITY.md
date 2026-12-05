@@ -12,8 +12,8 @@ Current-v1 is read-only by final protocol ruling. Only describe,
 search_realms, and resolve_realm are advertised. Retired `announce` and
 `withdraw` requests must fail closed without changing the index; private
 contact discovery and PSI are unavailable. See the normative
-[Directory contract](https://github.com/arkret-org/arkret-spec/blob/main/spec/v1/zh/discovery/discovery-directory.md)
-and [server threat model](https://github.com/arkret-org/arkret-spec/blob/main/spec/v1/zh/security/server-threat-model.md).
+[Directory contract](https://github.com/arkret-org/arkret/blob/main/spec/v1/zh/discovery/discovery-directory.md)
+and [server threat model](https://github.com/arkret-org/arkret/blob/main/spec/v1/zh/security/server-threat-model.md).
 Never treat a public Directory hit as membership, capability, join, history,
 or current-authority evidence. Never migrate legacy unverified rows into
 the public Realm index.
