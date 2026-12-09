@@ -104,6 +104,7 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
             "query_per_ip_per_min".to_owned(),
             json!(cfg.query_max_queries_per_ip_per_min),
         )]),
+        ..ServerLimits::default()
     };
 
     // `plaintext_visibility` advertises that the directory does NOT
