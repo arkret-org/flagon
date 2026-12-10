@@ -81,14 +81,8 @@ impl ApiErrorCode {
         StatusCode::TOO_MANY_REQUESTS,
     );
     #[allow(non_upper_case_globals)]
-    pub const OperationSelectorRequired: Self = Self::new(
-        arkret_sdk::ErrorCode::OPERATION_SELECTOR_REQUIRED,
-        StatusCode::BAD_REQUEST,
-    );
-    #[allow(non_upper_case_globals)]
-    pub const UnsupportedOperationVersion: Self = Self::new(
-        arkret_sdk::ErrorCode::UNSUPPORTED_OPERATION_VERSION,
-        StatusCode::UNPROCESSABLE_ENTITY,
+    pub const UnrecognizedEndpoint: Self = Self::new(
+        arkret_sdk::ErrorCode::UNRECOGNIZED_ENDPOINT, StatusCode::NOT_FOUND,
     );
     #[allow(non_upper_case_globals)]
     pub const InternalError: Self = Self::new(

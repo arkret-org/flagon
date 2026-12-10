@@ -32,7 +32,7 @@ pub fn router(state: AppState) -> Router {
         .push(Router::with_path("readyz").get(readyz))
         .push(
             Router::with_path("_arkret/describe")
-                .hoop(operation_selector_middleware)
+                .hoop(operation_binding_middleware)
                 .get(query::describe::describe),
         )
         .push(directory)
@@ -90,12 +90,12 @@ fn directory_router() -> Router {
     // Directory current-v1 is permanently read-only. No protocol write route
     // or compatibility alias is mounted.
     Router::with_path("_arkret/find/directory")
-        .hoop(operation_selector_middleware)
+        .hoop(operation_binding_middleware)
         .push(query_routes)
 }
 
 #[handler]
-async fn operation_selector_middleware(
+async fn operation_binding_middleware(
     req: &mut Request,
     depot: &mut Depot,
     res: &mut Response,
@@ -106,40 +106,10 @@ async fn operation_selector_middleware(
         return;
     }
 
-    let mut selectors = req.headers().get_all("arkret-operation").iter();
-    let Some(selector) = selectors.next() else {
-        ApiErrorCode::OperationSelectorRequired.render(
-            res,
-            "canonical Arkret HTTP requests require Arkret-Operation",
-        );
-        ctrl.skip_rest();
-        return;
-    };
-    if selectors.next().is_some() {
-        ApiErrorCode::UnsupportedOperationVersion
-            .render(res, "Arkret-Operation must contain exactly one value");
-        ctrl.skip_rest();
-        return;
-    }
-    let Some(selected) = selector
-        .to_str()
-        .ok()
-        .and_then(arkret_sdk::ServiceOperationId::from_wire)
-    else {
-        ApiErrorCode::UnsupportedOperationVersion.render(
-            res,
-            "Arkret-Operation is not a registered exact operation id",
-        );
-        ctrl.skip_rest();
-        return;
-    };
-    if !query::describe::supports_http_operation(selected)
-        || !selected.matches_http_request(req.method().as_str(), req.uri().path())
+    if !arkret_sdk::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        .is_some_and(query::describe::supports_http_operation)
     {
-        ApiErrorCode::UnsupportedOperationVersion.render(
-            res,
-            "Arkret-Operation is not advertised or does not match the selected HTTP route",
-        );
+        ApiErrorCode::UnrecognizedEndpoint.render(res, "no advertised operation for this method and path");
         ctrl.skip_rest();
         return;
     }
@@ -420,7 +390,7 @@ fn cors_handler_for_origin(origin: String) -> CorsHandler {
             Method::HEAD,
             Method::OPTIONS,
         ])
-        .allow_headers(vec!["authorization", "content-type", "arkret-operation"])
+        .allow_headers(vec!["authorization", "content-type"])
         .max_age(3600)
         .into_handler()
 }
@@ -555,78 +525,26 @@ mod tests {
     fn selector_test_service() -> Service {
         Service::new(
             Router::with_path("_arkret/find/directory")
-                .hoop(operation_selector_middleware)
+                .hoop(operation_binding_middleware)
                 .push(Router::with_path("describe").get(selector_test_ok))
                 .push(Router::with_path("resolve-agent-selector").post(selector_test_ok)),
         )
     }
 
     #[tokio::test]
-    async fn operation_selector_is_required_and_exact_before_handlers() {
+    async fn route_binding_checks_local_advertisement() {
         let service = selector_test_service();
-        let missing = TestClient::get("http://local/_arkret/find/directory/describe")
-            .send(&service)
-            .await;
-        assert_eq!(missing.status_code, Some(StatusCode::BAD_REQUEST));
-
-        let unknown = TestClient::get("http://local/_arkret/find/directory/describe")
-            .add_header(
-                "Arkret-Operation",
-                "ak.find.directory.read.unregistered_describe.v1",
-                true,
-            )
-            .send(&service)
-            .await;
-        assert_eq!(unknown.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
-
-        for retired_write in [
-            "ak.find.directory.command.announce.v1",
-            "ak.find.directory.command.withdraw.v1",
-        ] {
-            let response = TestClient::get("http://local/_arkret/find/directory/describe")
-                .add_header("Arkret-Operation", retired_write, true)
-                .send(&service)
-                .await;
-            assert_eq!(
-                response.status_code,
-                Some(StatusCode::UNPROCESSABLE_ENTITY),
-                "retired Directory write operation must remain unknown"
-            );
-        }
-
-        let mismatch = TestClient::get("http://local/_arkret/find/directory/describe")
-            .add_header(
-                "Arkret-Operation",
-                arkret_sdk::ServiceOperationId::FIND_DIRECTORY_READ_SEARCH_REALMS_V1,
-                true,
-            )
-            .send(&service)
-            .await;
-        assert_eq!(mismatch.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
-
         let unadvertised =
             TestClient::post("http://local/_arkret/find/directory/resolve-agent-selector")
-                .add_header(
-                    "Arkret-Operation",
-                    "ak.find.directory.read.resolve_agent_selector.v1",
-                    true,
-                )
                 .send(&service)
                 .await;
-        assert_eq!(
-            unadvertised.status_code,
-            Some(StatusCode::UNPROCESSABLE_ENTITY)
-        );
+        assert_eq!(unadvertised.status_code, Some(StatusCode::NOT_FOUND));
 
         let accepted = TestClient::get("http://local/_arkret/find/directory/describe")
-            .add_header(
-                "Arkret-Operation",
-                arkret_sdk::ServiceOperationId::FIND_DIRECTORY_READ_DESCRIBE_V1,
-                true,
-            )
             .send(&service)
             .await;
         assert_eq!(accepted.status_code, Some(StatusCode::NO_CONTENT));
+        assert!(!accepted.headers().contains_key("arkret-operation"));
     }
 
     #[test]

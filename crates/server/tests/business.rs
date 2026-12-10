@@ -66,11 +66,6 @@ async fn sql(db: &Db, statement: &str) -> Result<()> {
 
 async fn search(service: &Service, body: Value) -> Response {
     TestClient::post("https://directory.test/_arkret/find/directory/search-realms")
-        .add_header(
-            "Arkret-Operation",
-            "ak.find.directory.read.search_realms.v1",
-            true,
-        )
         .json(&body)
         .send(service)
         .await
@@ -78,11 +73,6 @@ async fn search(service: &Service, body: Value) -> Response {
 
 async fn resolve(service: &Service, realm_id: &str) -> Response {
     TestClient::post("https://directory.test/_arkret/find/directory/resolve-realm")
-        .add_header(
-            "Arkret-Operation",
-            "ak.find.directory.read.resolve_realm.v1",
-            true,
-        )
         .json(&json!({"realm_id": realm_id}))
         .send(service)
         .await
@@ -167,7 +157,6 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         let response = TestClient::post(format!(
             "https://directory.test/_arkret/find/directory/{path}"
         ))
-        .add_header("Arkret-Operation", operation, true)
         .raw_json("{")
         .send(&service)
         .await;
@@ -539,7 +528,6 @@ async fn surfaces(state: &AppState) -> Result<()> {
     ] {
         let value = checked_json(
             TestClient::get(format!("https://directory.test/{path}"))
-                .add_header("Arkret-Operation", operation, true)
                 .send(&service)
                 .await,
             StatusCode::OK,
