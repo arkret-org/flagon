@@ -9,6 +9,7 @@ mkdir -p "${out_dir}"
 
 if [[ "${FLAGON_BUILD_IMAGE:-0}" == "1" ]]; then
   docker build \
+    -f Dockerfile.server \
     --build-context "arkret-rust-sdk=${sdk_context}" \
     -t "${image_ref}" \
     .
