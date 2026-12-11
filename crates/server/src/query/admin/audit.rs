@@ -38,7 +38,15 @@ struct AuditDbRow {
     detail: JsonValue,
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "org.arkret.flagon.admin.audit_feed",
+        tags("admin"),
+        responses((status_code = 200, description = "Authenticated operator audit feed"))
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(s) => s.clone(),
@@ -91,7 +99,15 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
     }
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "org.arkret.flagon.admin.audit_chain_verify",
+        tags("admin"),
+        responses((status_code = 200, description = "Authenticated audit chain verification"))
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn audit_chain_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(s) => s.clone(),

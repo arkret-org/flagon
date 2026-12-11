@@ -62,7 +62,21 @@ impl TryFrom<PublicRealmRow> for PublicRealmDirectoryEntry {
     }
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_SEARCH_REALMS_V1,
+        tags("query"),
+        request_body = DirectorySearchRealmsRequestBody,
+        responses(
+            (status_code = 200, body = DirectoryRealmSearchResponseBody),
+            (status_code = 400, description = "Malformed search request"),
+            (status_code = 422, description = "Invalid search fields"),
+            (status_code = 429, description = "Rate limited")
+        )
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(state) => state.clone(),
@@ -197,7 +211,21 @@ async fn load_search_rows(
     Ok(rows)
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_RESOLVE_REALM_V1,
+        tags("query"),
+        request_body = DirectoryResolveRealmRequestBody,
+        responses(
+            (status_code = 200, body = PublicRealmDirectoryEntry),
+            (status_code = 400, description = "Malformed resolve request"),
+            (status_code = 404, description = "Not found or intentionally blinded"),
+            (status_code = 429, description = "Rate limited")
+        )
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(state) => state.clone(),

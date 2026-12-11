@@ -15,22 +15,4 @@ fn public_read_bundle_matches_the_documented_directory_surface() {
         assert!(bundle.contains(operation, BindingKind::HttpJson));
     }
     assert_eq!(bundle.members.len(), 3);
-
-    let doc = server::routing::openapi(&salvo::Router::new());
-    assert!(
-        doc.pointer("/paths/~1_arkret~1find~1directory~1search-realms/post")
-            .is_some()
-    );
-    assert!(
-        doc.pointer("/paths/~1_arkret~1find~1directory~1resolve-realm/post")
-            .is_some()
-    );
-    assert!(
-        doc.pointer("/paths/~1_arkret~1find~1directory~1announce")
-            .is_none()
-    );
-    assert!(
-        doc.pointer("/paths/~1_arkret~1find~1directory~1withdraw")
-            .is_none()
-    );
 }

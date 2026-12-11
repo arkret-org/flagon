@@ -38,8 +38,33 @@ pub(crate) fn supports_http_operation(operation: arkret_wire::ServiceOperationId
         })
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_DESCRIBE_V1,
+        tags("directory"),
+        responses((status_code = 200, body = ServiceDescribe))
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn describe(depot: &mut Depot, res: &mut Response) {
+    render_describe(depot, res);
+}
+
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
+        tags("directory"),
+        responses((status_code = 200, body = ServiceDescribe))
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
+pub async fn describe_role(depot: &mut Depot, res: &mut Response) {
+    render_describe(depot, res);
+}
+
+fn render_describe(depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(s) => s.clone(),
         Err(_) => {

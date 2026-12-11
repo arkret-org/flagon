@@ -25,7 +25,10 @@ protocol and remain unknown to this service.
 - `GET /_flagon/admin/audit` and `audit/verify`: authenticated, read-only
   operator audit feed and digest-chain verification.
 - `GET /health`, `/readyz`, and the separate metrics listener `/metrics`.
-- `GET /.well-known/arkret/openapi.{json,yaml}` for the mounted HTTP surface.
+- `GET /.well-known/arkret/openapi.{json,yaml}` only when built with
+  `--features openapi`. These are simplified implementation docs, not the
+  [normative Arkret contracts](https://arkret.org/). Both URLs return 404 in the
+  default build; use `/_arkret/describe` for protocol discovery in either mode.
 
 No admin route can directly edit the index. No announce, withdraw, PCD, or
 non-Realm query route is mounted.
@@ -54,9 +57,10 @@ CSRF token.
 
 ```bash
 createdb flagon_test
-export FLAGON_TEST_DATABASE_URL=postgres://localhost/flagon_test
+createdb flagon_openapi_test
 cargo check --all-targets
-cargo test --workspace
+FLAGON_TEST_DATABASE_URL=postgres://localhost/flagon_test cargo test --workspace
+FLAGON_TEST_DATABASE_URL=postgres://localhost/flagon_openapi_test cargo test -p server --features openapi
 ```
 
 Use a dedicated empty PostgreSQL database, separate from the service runtime.

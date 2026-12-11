@@ -21,6 +21,10 @@ path = "src/bin/flagon-index.rs"
 # Identifier SQL traits and bundled libpq are enabled through features only.
 ignored = ["arkret-identifiers", "pq-sys"]
 
+[features]
+default = []
+openapi = ["salvo/oapi", "arkret-models-discovery/openapi", "dep:serde_norway"]
+
 [dependencies]
 pq-sys.workspace = true
 horme.workspace = true
@@ -55,7 +59,7 @@ reqwest.workspace = true
 salvo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_norway.workspace = true
+serde_norway = { workspace = true, optional = true }
 sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true

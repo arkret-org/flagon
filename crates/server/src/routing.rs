@@ -1,12 +1,10 @@
 //! Salvo router declaration. All `/_arkret/find/directory/*` endpoints (spec §9)
-//! plus `/health` and OpenAPI metadata.
+//! plus `/health` and optional OpenAPI metadata.
 
-use arkret_models_discovery::DirectoryRealmSearchResponseBody;
 use horme::RunQueryDsl;
 use salvo::affix_state;
 use salvo::cors::{Cors, CorsHandler};
 use salvo::http::{Method, header};
-use salvo::oapi::{OpenApi, Operation, PathItem, PathItemType, Response as OapiResponse, ToSchema};
 use salvo::prelude::*;
 use serde_json::json;
 
@@ -14,44 +12,38 @@ use crate::error::{ApiErrorCode, render_problem};
 use crate::query;
 use crate::state::AppState;
 
-#[derive(Clone)]
-pub struct FlagonOpenApiDoc(pub serde_json::Value);
+#[cfg(feature = "openapi")]
+mod openapi;
 
 pub fn router(state: AppState) -> Router {
     let cors_origin = state.config().cors_allow_origin.clone();
-    let directory = directory_router();
-    let admin = admin_router();
-    let doc = openapi(&directory);
-
     let mut root = Router::new().hoop(affix_state::inject(state));
     if let Some(origin) = cors_origin {
         root = root.hoop(cors_handler_for_origin(origin));
     }
-    root.push(Router::with_path("health").get(health))
-        .push(Router::with_path("healthz").get(health))
+    mount_routes(root)
+}
+
+fn mount_routes(root: Router) -> Router {
+    let root = root
+        .push(Router::with_path("health").get(health))
+        .push(Router::with_path("healthz").get(healthz))
         .push(Router::with_path("readyz").get(readyz))
         .push(
             Router::with_path("_arkret/describe")
                 .hoop(operation_binding_middleware)
-                .get(query::describe::describe),
+                .get(query::describe::describe_role),
         )
-        .push(directory)
-        .push(admin)
-        .push(
-            Router::with_path(".well-known/arkret/openapi.json")
-                .hoop(affix_state::inject(FlagonOpenApiDoc(doc.clone())))
-                .get(openapi_json),
-        )
-        .push(
-            Router::with_path(".well-known/arkret/openapi.yaml")
-                .hoop(affix_state::inject(FlagonOpenApiDoc(doc)))
-                .get(openapi_yaml),
-        )
-        .push(
-            Router::with_path("{**rest}")
-                .options(cors_preflight)
-                .get(api_not_found),
-        )
+        .push(directory_router())
+        .push(admin_router());
+    #[cfg(feature = "openapi")]
+    let root = openapi::mount(root);
+
+    root.push(
+        Router::with_path("{**rest}")
+            .options(cors_preflight)
+            .get(api_not_found),
+    )
 }
 
 pub fn service(state: AppState) -> Service {
@@ -116,8 +108,25 @@ async fn operation_binding_middleware(
     ctrl.call_next(req, depot, res).await;
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "org.arkret.flagon.health",
+        tags("health"),
+        responses((status_code = 200, description = "Process liveness"))
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 async fn health(depot: &mut Depot, res: &mut Response) {
+    render_health(depot, res);
+}
+
+#[handler]
+async fn healthz(depot: &mut Depot, res: &mut Response) {
+    render_health(depot, res);
+}
+
+fn render_health(depot: &mut Depot, res: &mut Response) {
     let hardening = match depot.get_typed::<AppState>() {
         Ok(state) => flagon_hardening_status(state.config()),
         Err(_) => default_hardening_status(),
@@ -129,7 +138,18 @@ async fn health(depot: &mut Depot, res: &mut Response) {
     })));
 }
 
-#[handler]
+#[cfg_attr(
+    feature = "openapi",
+    salvo::oapi::endpoint(
+        operation_id = "org.arkret.flagon.readyz",
+        tags("health"),
+        responses(
+            (status_code = 200, description = "PostgreSQL ready"),
+            (status_code = 503, description = "PostgreSQL unavailable")
+        )
+    )
+)]
+#[cfg_attr(not(feature = "openapi"), handler)]
 async fn readyz(depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(state) => state,
@@ -325,42 +345,6 @@ fn default_hardening_status() -> serde_json::Value {
 }
 
 #[handler]
-async fn openapi_json(depot: &mut Depot, res: &mut Response) {
-    let doc = match depot.get_typed::<FlagonOpenApiDoc>() {
-        Ok(doc) => doc,
-        Err(_) => {
-            ApiErrorCode::InternalError.render(res, "OpenAPI document not injected");
-            return;
-        }
-    };
-    res.render(Json(doc.0.clone()));
-}
-
-#[handler]
-async fn openapi_yaml(depot: &mut Depot, res: &mut Response) {
-    let doc = match depot.get_typed::<FlagonOpenApiDoc>() {
-        Ok(doc) => doc,
-        Err(_) => {
-            ApiErrorCode::InternalError.render(res, "OpenAPI document not injected");
-            return;
-        }
-    };
-    let spec = serde_norway::to_string(&doc.0).unwrap_or_else(|error| {
-        tracing::error!(%error, "failed to render flagon OpenAPI yaml");
-        "{}\n".to_owned()
-    });
-    res.headers_mut().insert(
-        header::CONTENT_TYPE,
-        "application/yaml; charset=utf-8".parse().unwrap(),
-    );
-    res.headers_mut().insert(
-        header::CONTENT_LENGTH,
-        spec.len().to_string().parse().unwrap(),
-    );
-    let _ = res.write_body(spec.as_bytes().to_vec());
-}
-
-#[handler]
 async fn cors_preflight(res: &mut Response) {
     res.status_code(StatusCode::NO_CONTENT);
 }
@@ -393,122 +377,6 @@ fn cors_handler_for_origin(origin: String) -> CorsHandler {
         .allow_headers(vec!["authorization", "content-type"])
         .max_age(3600)
         .into_handler()
-}
-
-/// Build the OpenAPI document for flagon's Directory Service surface.
-pub fn openapi(router: &Router) -> serde_json::Value {
-    let mut doc = OpenApi::new("flagon", env!("CARGO_PKG_VERSION"))
-        .add_extension("x-arkret-service-kind", json!("directory_service"))
-        .add_extension("x-arkret-artifact-first", json!(true))
-        .merge_router(router);
-    register_flagon_schemas(&mut doc);
-    register_flagon_operations(&mut doc);
-    product_openapi_document(&doc)
-}
-
-fn register_flagon_schemas(doc: &mut OpenApi) {
-    let schema = DirectoryRealmSearchResponseBody::to_schema(&mut doc.components);
-    doc.components
-        .schemas
-        .insert("DirectoryRealmSearchResponseBody", schema);
-}
-
-fn product_openapi_document(product_doc: &OpenApi) -> serde_json::Value {
-    serde_json::to_value(product_doc).expect("product OpenAPI document must serialize")
-}
-
-fn register_flagon_operations(doc: &mut OpenApi) {
-    let routes = [
-        (
-            "/health",
-            PathItemType::Get,
-            "org.arkret.flagon.health",
-            "health",
-            "Health check",
-            "Process liveness probe.",
-        ),
-        (
-            "/readyz",
-            PathItemType::Get,
-            "org.arkret.flagon.readyz",
-            "health",
-            "Readiness check",
-            "PostgreSQL and background-worker readiness probe.",
-        ),
-        (
-            "/_flagon/admin/audit",
-            PathItemType::Get,
-            "org.arkret.flagon.admin.audit_feed",
-            "admin",
-            "List Audit Events",
-            "Return the append-only directory audit feed for operators.",
-        ),
-        (
-            "/_flagon/admin/audit/verify",
-            PathItemType::Get,
-            "org.arkret.flagon.admin.audit_chain_verify",
-            "admin",
-            "Verify Audit Chain",
-            "Walk the append-only audit chain and recompute chained SHA-256 digests.",
-        ),
-        (
-            "/_arkret/describe",
-            PathItemType::Get,
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            "directory",
-            "Describe Directory Service Role",
-            "Expose the role-local Directory Service capability document.",
-        ),
-        (
-            "/_arkret/find/directory/describe",
-            PathItemType::Get,
-            arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_DESCRIBE_V1,
-            "directory",
-            "Describe Directory Service",
-            "Advertise the public Realm metadata index and supported operations.",
-        ),
-        (
-            "/_arkret/find/directory/search-realms",
-            PathItemType::Post,
-            arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_SEARCH_REALMS_V1,
-            "query",
-            "Search Realms",
-            "Return unexpired public Realm metadata entries.",
-        ),
-        (
-            "/_arkret/find/directory/resolve-realm",
-            PathItemType::Post,
-            arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_RESOLVE_REALM_V1,
-            "query",
-            "Resolve Realm",
-            "Resolve an unexpired public Realm metadata entry by Realm ID.",
-        ),
-    ];
-
-    for (path, method, operation_id, tag, summary, description) in routes {
-        doc.paths.insert(
-            path,
-            PathItem::new(method, operation(operation_id, tag, summary, description)),
-        );
-    }
-}
-
-fn operation(operation_id: &str, tag: &str, summary: &str, description: &str) -> Operation {
-    Operation::new()
-        .operation_id(operation_id)
-        .tags([tag])
-        .summary(summary)
-        .description(description)
-        .add_response("200", OapiResponse::new("Successful response"))
-        .add_response(
-            "400",
-            OapiResponse::new("Request rejected by directory policy or validation"),
-        )
-        .add_response(
-            "404",
-            OapiResponse::new("Resource not found or intentionally blinded"),
-        )
-        .add_response("500", OapiResponse::new("Internal service error"))
 }
 
 #[cfg(test)]
@@ -547,21 +415,17 @@ mod tests {
         assert!(!accepted.headers().contains_key("arkret-operation"));
     }
 
-    #[test]
-    fn openapi_exposes_only_registered_directory_resource_routes() {
-        let doc = openapi(&Router::new());
-        let yaml = serde_norway::to_string(&doc).expect("OpenAPI serializes");
-
-        assert!(!yaml.contains("/_flagon/handle/probe:"));
-        assert!(!yaml.contains("/_arkret/find/directory/search-users:"));
-        assert!(!yaml.contains("/_arkret/find/directory/private-contact-discovery:"));
-        assert!(!yaml.contains("/_arkret/find/directory/announce:"));
-        assert!(!yaml.contains("/_arkret/find/directory/withdraw:"));
-        assert!(yaml.contains("x-arkret-artifact-first: true"));
-        assert!(yaml.contains("ak.find.directory.read.search_realms.v1"));
-        assert!(yaml.contains("DirectoryRealmSearchResponseBody"));
-
-        let operation_pointer = "/paths/~1_arkret~1find~1directory~1search-realms/post";
-        assert!(doc.pointer(operation_pointer).is_some());
+    #[cfg(not(feature = "openapi"))]
+    #[tokio::test]
+    async fn openapi_routes_are_absent_by_default() {
+        let service = Service::new(mount_routes(Router::new()));
+        for extension in ["json", "yaml"] {
+            let response = TestClient::get(format!(
+                "http://local/.well-known/arkret/openapi.{extension}"
+            ))
+            .send(&service)
+            .await;
+            assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
+        }
     }
 }

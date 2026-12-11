@@ -535,18 +535,33 @@ async fn surfaces(state: &AppState) -> Result<()> {
         .await?;
         assert_eq!(value["service_kind"], "directory_service");
     }
-    let doc = checked_json(
-        TestClient::get("https://directory.test/.well-known/arkret/openapi.json")
-            .send(&service)
-            .await,
-        StatusCode::OK,
-    )
-    .await?;
-    assert!(doc["paths"]["/_arkret/find/directory/search-realms"].is_object());
-    let mut yaml = TestClient::get("https://directory.test/.well-known/arkret/openapi.yaml")
+    for extension in ["json", "yaml"] {
+        let response = TestClient::get(format!(
+            "https://directory.test/.well-known/arkret/openapi.{extension}"
+        ))
         .send(&service)
         .await;
-    assert!(yaml.take_string().await?.contains("openapi:"));
+        #[cfg(not(feature = "openapi"))]
+        {
+            let body = checked_json(response, StatusCode::NOT_FOUND).await?;
+            assert!(
+                body["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("unrecognized_endpoint"))
+            );
+        }
+        #[cfg(feature = "openapi")]
+        {
+            let mut response = response;
+            assert!(response.status_code.unwrap_or(StatusCode::OK).is_success());
+            let body: Value = if extension == "json" {
+                response.take_json().await?
+            } else {
+                serde_norway::from_str(&response.take_string().await?)?
+            };
+            assert!(body["paths"]["/_arkret/find/directory/search-realms"]["post"].is_object());
+        }
+    }
     checked_json(
         TestClient::get("https://directory.test/unknown")
             .send(&service)
