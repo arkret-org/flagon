@@ -6,6 +6,29 @@ listener (default `127.0.0.1:9095`) at `/metrics`. Only mounted Realm search
 and resolve latency series are emitted. A fresh index is empty until an
 operator explicitly confirms and loads public metadata.
 
+## Public Realm search
+
+Search matches a literal substring of the public display name. Flagon trims
+outer whitespace and lowercases ASCII letters once for filtering, cursor
+binding and the per-query rate limit. Other letters retain their exact case
+in the cursor and rate-limit key. PostgreSQL matches names case-insensitively
+under the database locale. Percent, underscore, exclamation marks and
+backslashes are ordinary characters. Omitting the query or providing only
+whitespace lists visible entries in Realm ID order. The IP limit also applies
+to these unfiltered pages.
+
+Fresh migrations use the PostgreSQL `pg_trgm` extension in the `public` schema.
+Install the extension files on the server. The migration role needs database
+`CREATE` for a first install, or an administrator can run
+`CREATE EXTENSION pg_trgm WITH SCHEMA public` beforehand. Grant the migration
+role schema usage for the operator class. Rollback drops the index with its
+table and leaves the shared extension installed.
+
+The partial GIN index narrows rare substring and no-match searches. It costs
+space and additional WAL on maintenance writes. Short terms and punctuation
+may have no usable trigrams, so retain the query limits and measure first and
+last pages with representative names before sizing the deployment.
+
 ## Private index maintenance
 
 `flagon-index` is a deployment-local process using `DATABASE_URL` directly.

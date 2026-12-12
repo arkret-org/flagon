@@ -64,7 +64,6 @@ pub fn enforce_search_needle_rate_limit(
     needle: &str,
 ) -> bool {
     let max = state.config().query_max_resolves_per_resource_per_min;
-    let needle = needle.trim();
     if max == 0 || needle.is_empty() {
         return true;
     }

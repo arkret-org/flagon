@@ -176,6 +176,91 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
     Ok(())
 }
 
+async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
+    let service = server::service(state.clone());
+    for (index, name) in [
+        (7, "Café_100% 東京"),
+        (8, "CaféX1000 東京"),
+        (9, r"CAFé_100%! \ 频道"),
+        (10, "Research!_group"),
+        (11, "ΟΣ"),
+    ] {
+        diesel::sql_query(
+            "INSERT INTO directory_public_realm_entries
+             (realm_id, public_metadata, indexed_at, expires_at, confirmed_public_at)
+             VALUES ($1, $2, now(), now()+interval '1 day', now())",
+        )
+        .bind::<diesel::sql_types::Text, _>(realm(index))
+        .bind::<diesel::sql_types::Jsonb, _>(json!({"display_name": name}))
+        .execute(&mut *db.get().await?)
+        .await?;
+    }
+    for (query, ids) in [
+        ("%", vec![7, 9]),
+        ("_", vec![7, 9, 10]),
+        ("!_", vec![10]),
+        (r"\", vec![9]),
+        ("東京", vec![7, 8]),
+        ("频", vec![9]),
+        ("ΟΣ", vec![11]),
+        ("  CAFé_100%  ", vec![7, 9]),
+        ("a", vec![2, 3, 7, 8, 9, 10]),
+        ("public", vec![2, 3]),
+        ("   ", vec![2, 3, 7, 8, 9, 10, 11]),
+        ("_missing%", vec![]),
+        ("\0", vec![]),
+    ] {
+        let body = checked_json(
+            search(&service, json!({"query": query})).await,
+            StatusCode::OK,
+        )
+        .await?;
+        let mut found = body["realms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["realm_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let mut expected = ids.into_iter().map(realm).collect::<Vec<_>>();
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "query {query:?}");
+        assert_eq!(body["has_more"], false);
+    }
+    let first = checked_json(
+        search(&service, json!({"query": "  CAFé_100%", "limit": 1})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let next = checked_json(
+        search(
+            &service,
+            json!({"query": "café_100% ", "limit": 1, "cursor": cursor}),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await?;
+    let mut page_ids = [
+        first["realms"][0]["realm_id"].as_str().unwrap(),
+        next["realms"][0]["realm_id"].as_str().unwrap(),
+    ];
+    page_ids.sort();
+    assert_eq!(page_ids, [realm(7), realm(9)]);
+    assert_eq!(next["has_more"], false);
+    checked_json(
+        search(
+            &service,
+            json!({"query": "café_100", "limit": 1, "cursor": cursor}),
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
     let service = server::service(state.clone());
     let page = async |key: &str, value: &str, limit: i64| {
@@ -771,7 +856,7 @@ async fn query_limits(db: &Db, state: &AppState) -> Result<()> {
     )
     .await?;
     checked_json(
-        search(&service, json!({"query":"Alpha"})).await,
+        search(&service, json!({"query":"  aLPHA  "})).await,
         StatusCode::TOO_MANY_REQUESTS,
     )
     .await?;
@@ -797,6 +882,7 @@ async fn real_directory_and_operator_contracts() -> Result<()> {
         db.run_migrations(&url).await?;
         let state = AppState::new(config(&url), db.clone())?;
         public_index(&db, &state).await?;
+        literal_search(&db, &state).await?;
         audit_page_boundaries(&db, &state).await?;
         operator_audit(&db, &state).await?;
         chain_batch_boundaries(&db).await?;

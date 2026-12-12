@@ -44,7 +44,8 @@ Install Rust and PostgreSQL, copy `.env.example` to `.env`, and set
 `DATABASE_URL`, `FLAGON_SERVICE_DID`, plus operator-verified
 `FLAGON_SERVICE_METHOD_HISTORY_HEAD` and `FLAGON_SERVICE_VERSION_ID`. These
 commitments must not be guessed from the DID text. The fresh-install squash
-migration is auto-applied at startup.
+migration is auto-applied at startup. It requires PostgreSQL's
+[`pg_trgm` extension](docs/operations.md#public-realm-search) in the public schema.
 
 ```bash
 cargo run -p server

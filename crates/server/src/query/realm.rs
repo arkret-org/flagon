@@ -101,7 +101,14 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         return;
     }
 
-    let needle = body.query.unwrap_or_default().trim().to_owned();
+    // Keep the literal in both keys. Leave non-ASCII case handling to ILIKE:
+    // Rust's contextual final sigma can differ from PostgreSQL's lowercasing.
+    let needle = body
+        .query
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     if !enforce_search_needle_rate_limit(res, &state, &needle) {
         return;
     }
@@ -195,16 +202,31 @@ async fn load_search_rows(
     needle: &str,
     limit: i64,
 ) -> anyhow::Result<Vec<PublicRealmRow>> {
+    // PostgreSQL text cannot contain NUL, so no stored name can match it.
+    if needle.contains('\0') {
+        return Ok(Vec::new());
+    }
+    // display_name is required. The empty selector becomes %% and needs no
+    // separate OR branch that could prevent a generic plan using pg_trgm.
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for ch in needle.chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            pattern.push('!');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
     let mut conn = db.queries();
     let rows = diesel::sql_query(
         "SELECT realm_id, public_metadata, indexed_at, expires_at \
          FROM directory_public_realm_entries \
          WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL AND confirmed_public_at <= now() AND expires_at > now() AND realm_id > $1 \
-           AND ($2 = '' OR public_metadata->>'display_name' ILIKE '%' || $2 || '%') \
+           AND public_metadata->>'display_name' ILIKE $2 ESCAPE '!' \
          ORDER BY realm_id LIMIT $3",
     )
     .bind::<Text, _>(after)
-    .bind::<Text, _>(needle)
+    .bind::<Text, _>(pattern)
     .bind::<BigInt, _>(limit)
     .load(&mut conn)
     .await?;

@@ -26,6 +26,13 @@ CREATE TABLE directory_public_realm_entries (
         CHECK (confirmed_public_at IS NULL OR confirmed_public_at <= indexed_at)
 );
 
+-- The database administrator may provision the shared extension in advance.
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
+CREATE INDEX directory_public_realm_display_name_trgm
+    ON directory_public_realm_entries USING gin
+        ((public_metadata->>'display_name') public.gin_trgm_ops)
+    WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
+
 CREATE TABLE admin_tokens (
     key_id TEXT PRIMARY KEY,
     secret BYTEA NOT NULL,
