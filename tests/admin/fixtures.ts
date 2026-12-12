@@ -66,7 +66,7 @@ export async function setup(page: Page) {
     if (path.endsWith("/audit/verify"))
       return route.fulfill({ json: verified });
     if (path.endsWith("/audit"))
-      return route.fulfill({ json: { events, next_since: null } });
+      return route.fulfill({ json: { events, next_before: null, next_after: null, has_more: false } });
     return route.fulfill({
       status: 404,
       json: { error: "unexpected fixture request" },

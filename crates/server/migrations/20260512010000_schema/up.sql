@@ -57,7 +57,7 @@ CREATE TABLE directory_audit (
 CREATE INDEX directory_audit_resource_idx
     ON directory_audit (resource_kind, resource_id, occurred_at DESC);
 CREATE INDEX directory_audit_occurred_at_idx
-    ON directory_audit (occurred_at DESC);
+    ON directory_audit (occurred_at DESC, audit_id DESC);
 
 CREATE FUNCTION directory_audit_block_update()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$

@@ -235,36 +235,74 @@ pub(crate) async fn record_on_connection(
 }
 
 pub async fn verify_chain(db: &Db) -> anyhow::Result<AuditChainVerificationVerdict> {
-    let mut conn = db.queries();
-    let rows: Vec<AuditChainRow> = directory_audit::table
-        .order(directory_audit::audit_id.asc())
-        .select((
-            directory_audit::audit_id,
-            directory_audit::occurred_at,
-            directory_audit::kind,
-            directory_audit::resource_kind,
-            directory_audit::resource_id,
-            directory_audit::actor_id,
-            directory_audit::detail,
-            directory_audit::authentication_method,
-            directory_audit::authenticated_credential_id,
-            directory_audit::asserted_operator_localpart,
-            directory_audit::prev_digest,
-            directory_audit::audit_digest,
-        ))
-        .load(&mut conn)
-        .await?;
+    let mut conn = db.get().await?;
+    conn.transaction::<_, anyhow::Error, _>(async |conn| {
+        diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *conn)
+            .await?;
+        verify_snapshot(conn).await
+    })
+    .await
+}
 
-    let checked_rows = rows.len() as i64;
+async fn verify_snapshot(
+    conn: &mut AsyncPgConnection,
+) -> anyhow::Result<AuditChainVerificationVerdict> {
+    use directory_audit::audit_id;
+    let (checked_rows, end): (i64, Option<i64>) = directory_audit::table
+        .select((diesel::dsl::count_star(), diesel::dsl::max(audit_id)))
+        .first(&mut *conn)
+        .await?;
     let mut chain_rows = 0_i64;
     let mut first_audit_id = None;
     let mut last_audit_id = None;
-    let mut expected_prev: Option<Vec<u8>> = None;
     let mut head_digest: Option<Vec<u8>> = None;
-    for row in rows {
-        let actual_digest = &row.audit_digest;
-        if first_audit_id.is_none() {
-            if row.prev_digest.is_some() {
+    while let Some(last) = end {
+        let mut query = directory_audit::table
+            .filter(audit_id.le(last))
+            .into_boxed();
+        if let Some(prev) = last_audit_id {
+            query = query.filter(audit_id.gt(prev));
+        }
+        let rows: Vec<AuditChainRow> = query
+            .order(directory_audit::audit_id.asc())
+            .select((
+                directory_audit::audit_id,
+                directory_audit::occurred_at,
+                directory_audit::kind,
+                directory_audit::resource_kind,
+                directory_audit::resource_id,
+                directory_audit::actor_id,
+                directory_audit::detail,
+                directory_audit::authentication_method,
+                directory_audit::authenticated_credential_id,
+                directory_audit::asserted_operator_localpart,
+                directory_audit::prev_digest,
+                directory_audit::audit_digest,
+            ))
+            .limit(128)
+            .load(&mut *conn)
+            .await?;
+
+        anyhow::ensure!(!rows.is_empty(), "audit snapshot ended prematurely");
+        for row in rows {
+            let actual_digest = &row.audit_digest;
+            if first_audit_id.is_none() {
+                if row.prev_digest.is_some() {
+                    return Ok(chain_failure(
+                        checked_rows,
+                        chain_rows,
+                        first_audit_id,
+                        last_audit_id,
+                        head_digest.as_deref(),
+                        row.audit_id,
+                        "first chained row has non-null prev_digest",
+                        None,
+                        row.prev_digest.as_deref(),
+                    ));
+                }
+                first_audit_id = Some(row.audit_id);
+            } else if row.prev_digest.as_deref() != head_digest.as_deref() {
                 return Ok(chain_failure(
                     checked_rows,
                     chain_rows,
@@ -272,69 +310,58 @@ pub async fn verify_chain(db: &Db) -> anyhow::Result<AuditChainVerificationVerdi
                     last_audit_id,
                     head_digest.as_deref(),
                     row.audit_id,
-                    "first chained row has non-null prev_digest",
-                    None,
+                    "prev_digest does not match previous audit_digest",
+                    head_digest.as_deref(),
                     row.prev_digest.as_deref(),
                 ));
             }
-            first_audit_id = Some(row.audit_id);
-        } else if row.prev_digest.as_deref() != expected_prev.as_deref() {
-            return Ok(chain_failure(
-                checked_rows,
-                chain_rows,
-                first_audit_id,
-                last_audit_id,
-                head_digest.as_deref(),
-                row.audit_id,
-                "prev_digest does not match previous audit_digest",
-                expected_prev.as_deref(),
+
+            let actor_id = row.actor_id.map(DidCoreId::new).transpose()?;
+            let authenticated_credential_id = row
+                .authenticated_credential_id
+                .map(AuthenticatedCredentialId::new)
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let identity = ActorIdentity {
+                authentication_method: row.authentication_method.as_deref(),
+                authenticated_credential_id: authenticated_credential_id
+                    .as_ref()
+                    .map(AuthenticatedCredentialId::as_str),
+                asserted_operator_localpart: row.asserted_operator_localpart.as_deref(),
+            };
+            let expected_digest = compute_row_digest(
+                row.occurred_at,
+                row.kind,
+                row.resource_kind,
+                row.resource_id.as_deref(),
+                actor_id.as_ref().map(DidCoreId::as_str),
+                &row.detail,
+                &identity,
                 row.prev_digest.as_deref(),
-            ));
+            )?;
+            if expected_digest.as_slice() != actual_digest.as_slice() {
+                return Ok(chain_failure(
+                    checked_rows,
+                    chain_rows,
+                    first_audit_id,
+                    last_audit_id,
+                    head_digest.as_deref(),
+                    row.audit_id,
+                    "audit_digest does not match recomputed digest",
+                    Some(expected_digest.as_slice()),
+                    Some(actual_digest.as_slice()),
+                ));
+            }
+
+            chain_rows += 1;
+            last_audit_id = Some(row.audit_id);
+            head_digest = Some(row.audit_digest);
         }
 
-        let actor_id = row.actor_id.map(DidCoreId::new).transpose()?;
-        let authenticated_credential_id = row
-            .authenticated_credential_id
-            .map(AuthenticatedCredentialId::new)
-            .transpose()
-            .map_err(anyhow::Error::msg)?;
-        let identity = ActorIdentity {
-            authentication_method: row.authentication_method.as_deref(),
-            authenticated_credential_id: authenticated_credential_id
-                .as_ref()
-                .map(AuthenticatedCredentialId::as_str),
-            asserted_operator_localpart: row.asserted_operator_localpart.as_deref(),
-        };
-        let expected_digest = compute_row_digest(
-            row.occurred_at,
-            row.kind,
-            row.resource_kind,
-            row.resource_id.as_deref(),
-            actor_id.as_ref().map(DidCoreId::as_str),
-            &row.detail,
-            &identity,
-            row.prev_digest.as_deref(),
-        )?;
-        if expected_digest.as_slice() != actual_digest.as_slice() {
-            return Ok(chain_failure(
-                checked_rows,
-                chain_rows,
-                first_audit_id,
-                last_audit_id,
-                head_digest.as_deref(),
-                row.audit_id,
-                "audit_digest does not match recomputed digest",
-                Some(expected_digest.as_slice()),
-                Some(actual_digest.as_slice()),
-            ));
+        if last_audit_id == end {
+            break;
         }
-
-        chain_rows += 1;
-        last_audit_id = Some(row.audit_id);
-        head_digest = Some(actual_digest.clone());
-        expected_prev = Some(actual_digest.clone());
     }
-
     Ok(AuditChainVerificationVerdict {
         ok: true,
         checked_rows,

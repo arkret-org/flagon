@@ -196,7 +196,17 @@ pub async fn execute(db: &Db, command: MaintenanceCommand) -> anyhow::Result<Val
             }
             MaintenanceCommand::PurgeExpired { reason } => {
                 validate_reason(&reason)?;
-                let removed = diesel::sql_query("DELETE FROM directory_public_realm_entries WHERE expires_at <= $1")
+                // An earlier confirmation can outlive a newer one. Keep only the
+                // confirmation floor until the last possible stale expiry.
+                let fenced=diesel::sql_query("UPDATE directory_public_realm_entries SET
+                    public_metadata='{}',removed_at=confirmed_public_at,confirmed_public_at=NULL,
+                    indexed_at=$1,expires_at=confirmed_public_at+$2 * interval '1 second'
+                    WHERE expires_at <= $1 AND confirmed_public_at IS NOT NULL
+                    AND confirmed_public_at+$2 * interval '1 second' > $1")
+                    .bind::<Timestamptz,_>(context.now)
+                    .bind::<diesel::sql_types::Double,_>(MAX_CONFIRMATION_SECONDS as f64)
+                    .execute(conn).await?;
+                let removed = fenced+diesel::sql_query("DELETE FROM directory_public_realm_entries WHERE expires_at <= $1")
                     .bind::<Timestamptz,_>(context.now).execute(conn).await?;
                 (AuditEventKind::ExpiryPurged, None, json!({"operation":"local_index_purge_expired","reason":reason,"removed":removed,"database_identity":identity}), json!({"removed":removed}))
             }

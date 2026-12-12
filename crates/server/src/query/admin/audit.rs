@@ -17,11 +17,53 @@ const DEFAULT_AUDIT_LIMIT: i64 = 100;
 const MAX_AUDIT_LIMIT: i64 = 500;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AuditQuery {
+    before: Option<String>,
+    after: Option<String>,
     #[serde(default)]
     since: Option<String>,
     #[serde(default)]
     limit: Option<i64>,
+}
+
+enum Direction {
+    History(Option<(DateTime<Utc>, i64)>),
+    Newer(DateTime<Utc>, i64),
+}
+
+fn cursor(raw: &str) -> Result<(DateTime<Utc>, i64), String> {
+    let invalid = || "expected audit cursor <microseconds>:<audit_id>".to_owned();
+    let (time, id) = raw.split_once(':').ok_or_else(invalid)?;
+    let time = time
+        .parse()
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_micros)
+        .ok_or_else(invalid)?;
+    let id = id
+        .parse()
+        .ok()
+        .filter(|id: &i64| *id > 0)
+        .ok_or_else(invalid)?;
+    Ok((time, id))
+}
+
+impl AuditQuery {
+    fn direction(&self) -> Result<Direction, String> {
+        match (
+            self.before.as_deref(),
+            self.after.as_deref(),
+            self.since.as_deref(),
+        ) {
+            (before, None, None) => Ok(Direction::History(before.map(cursor).transpose()?)),
+            (None, Some(after), None) => {
+                let (at, id) = cursor(after)?;
+                Ok(Direction::Newer(at, id))
+            }
+            (None, None, Some(since)) => Ok(Direction::Newer(parse_since(since)?, i64::MAX)),
+            _ => Err("specify only one of before, after and since".into()),
+        }
+    }
 }
 
 #[derive(Debug, Queryable)]
@@ -69,8 +111,8 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
         }
     };
 
-    let since = match query.since.as_deref().map(parse_since).transpose() {
-        Ok(since) => since,
+    let direction = match query.direction() {
+        Ok(direction) => direction,
         Err(message) => {
             ApiErrorCode::ParamInvalid.render(res, message);
             return;
@@ -81,9 +123,23 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
         .unwrap_or(DEFAULT_AUDIT_LIMIT)
         .clamp(1, MAX_AUDIT_LIMIT);
 
-    match load_audit_rows(&state, since, limit).await {
-        Ok(rows) => {
-            let next_since = rows.last().map(|row| row.occurred_at.to_rfc3339());
+    match load_audit_rows(&state, &direction, limit + 1).await {
+        Ok(mut rows) => {
+            let has_more = rows.len() > limit as usize;
+            rows.truncate(limit as usize);
+            let position = |row: &AuditDbRow| {
+                format!("{}:{}", row.occurred_at.timestamp_micros(), row.audit_id)
+            };
+            let next_before = if has_more && matches!(direction, Direction::History(_)) {
+                rows.last().map(position)
+            } else {
+                None
+            };
+            let next_after = match direction {
+                Direction::History(None) => rows.first().map(position),
+                Direction::History(Some(_)) => None,
+                Direction::Newer(..) => rows.last().map(position).or(query.after),
+            };
             let events: Result<Vec<_>, _> = rows.into_iter().map(AuditEvent::try_from).collect();
             let events = match events {
                 Ok(events) => events,
@@ -93,7 +149,12 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
                     return;
                 }
             };
-            res.render(Json(AuditEnvelope { events, next_since }));
+            res.render(Json(AuditEnvelope {
+                events,
+                next_before,
+                next_after,
+                has_more,
+            }));
         }
         Err(error) => ApiErrorCode::InternalError.render(res, format!("audit feed: {error}")),
     }
@@ -132,19 +193,35 @@ pub async fn audit_chain_verify(req: &mut Request, depot: &mut Depot, res: &mut 
 
 async fn load_audit_rows(
     state: &AppState,
-    since: Option<DateTime<Utc>>,
+    direction: &Direction,
     limit: i64,
 ) -> anyhow::Result<Vec<AuditDbRow>> {
     use crate::schema::directory_audit::dsl as a;
 
     let mut conn = state.db().queries();
     let mut query = a::directory_audit.into_boxed();
-    if let Some(since) = since {
-        query = query.filter(a::occurred_at.gt(since));
+    match *direction {
+        Direction::History(before) => {
+            if let Some((at, id)) = before {
+                query = query.filter(
+                    a::occurred_at
+                        .lt(at)
+                        .or(a::occurred_at.eq(at).and(a::audit_id.lt(id))),
+                );
+            }
+            query = query.order((a::occurred_at.desc(), a::audit_id.desc()));
+        }
+        Direction::Newer(at, id) => {
+            query = query
+                .filter(
+                    a::occurred_at
+                        .gt(at)
+                        .or(a::occurred_at.eq(at).and(a::audit_id.gt(id))),
+                )
+                .order((a::occurred_at.asc(), a::audit_id.asc()));
+        }
     }
-
     let rows = query
-        .order((a::occurred_at.desc(), a::audit_id.desc()))
         .limit(limit)
         .select((
             a::audit_id,

@@ -23,7 +23,12 @@ protocol and remain unknown to this service.
 - `POST /_arkret/find/directory/search-realms` and `resolve-realm`:
   public Realm metadata reads. With a fresh database they return no results.
 - `GET /_flagon/admin/audit` and `audit/verify`: authenticated, read-only
-  operator audit feed and digest-chain verification.
+  operator audit feed and digest-chain verification. History is newest first.
+  Pass `next_before` as `before` to page backward. Keep the initial `next_after`
+  and pass it as `after` for ascending updates, advancing only after consuming
+  a page. `since` starts an ascending read after an RFC3339 timestamp. Choose
+  one selector per request. `has_more` indicates another page in that direction.
+  The verifier reads 128 rows at a time in one repeatable-read snapshot.
 - `GET /health`, `/readyz`, and the separate metrics listener `/metrics`.
 - `GET /.well-known/arkret/openapi.{json,yaml}` only when built with
   `--features openapi`. These are simplified implementation docs, not the

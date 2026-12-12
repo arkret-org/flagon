@@ -42,7 +42,11 @@ impl From<AuthenticatedCredentialId> for String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AuditEnvelope {
     pub events: Vec<AuditEvent>,
-    pub next_since: Option<String>,
+    /// Pass to before to continue reading older events.
+    pub next_before: Option<String>,
+    /// Last consumed watermark for ascending reads, or the head of the first history page.
+    pub next_after: Option<String>,
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -176,6 +176,120 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
     Ok(())
 }
 
+async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
+    let service = server::service(state.clone());
+    let page = async |key: &str, value: &str, limit: i64| {
+        checked_json(
+            TestClient::get("https://directory.test/_flagon/admin/audit")
+                .query("limit", limit)
+                .query(key, value)
+                .bearer_auth("local-test-operator")
+                .send(&service)
+                .await,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let ids = |v: &Value| {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["audit_id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) SELECT '2026-01-01'::timestamptz + least(i,3)*interval '1 second','expiry_purged',decode('00','hex') FROM generate_series(1,5) i").await?;
+    let first = checked_json(
+        TestClient::get("https://directory.test/_flagon/admin/audit?limit=2")
+            .bearer_auth("local-test-operator")
+            .send(&service)
+            .await,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(ids(&first), [5, 4]);
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:03+00','expiry_purged',decode('00','hex'))").await?;
+    let second = page("before", first["next_before"].as_str().unwrap(), 2).await?;
+    assert_eq!(ids(&second), [3, 2]);
+    let end = page("before", second["next_before"].as_str().unwrap(), 2).await?;
+    assert_eq!(ids(&end), [1]);
+    assert!(end["next_before"].is_null());
+    assert_eq!(end["has_more"], false);
+    let fresh = page("after", first["next_after"].as_str().unwrap(), 2).await?;
+    assert_eq!(ids(&fresh), [6]);
+    let mut newer = page("since", "2025-12-31T00:00:00Z", 2).await?;
+    for pair in [[1, 2], [3, 4], [5, 6]] {
+        assert_eq!(ids(&newer), pair);
+        newer = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
+    }
+    assert!(ids(&newer).is_empty());
+    for query in ["before=bad", "after=0:0", "before=0:1&after=0:1"] {
+        checked_json(
+            TestClient::get(format!(
+                "https://directory.test/_flagon/admin/audit?{query}"
+            ))
+            .bearer_auth("local-test-operator")
+            .send(&service)
+            .await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+    }
+    sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
+    Ok(())
+}
+
+async fn chain_batch_boundaries(db: &Db) -> Result<()> {
+    let append = async || {
+        audit::record(
+            db,
+            AuditEventKind::ExpiryPurged,
+            None,
+            None,
+            None,
+            json!({"reason":"x".repeat(4096)}),
+        )
+        .await
+    };
+    for _ in 0..127 {
+        append().await?;
+    }
+    let valid = audit::verify_chain(db).await?;
+    assert!(valid.ok);
+    assert_eq!(valid.checked_rows, 127);
+    for bad in [128, 129] {
+        sql(db,"INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode('00','hex'),decode('01','hex'))").await?;
+        let broken = audit::verify_chain(db).await?;
+        assert_eq!(broken.failure.unwrap().audit_id, bad);
+        assert_eq!(broken.chain_rows, bad - 1);
+        sql(
+            db,
+            &format!("DELETE FROM directory_audit WHERE audit_id={bad}"),
+        )
+        .await?;
+        sql(
+            db,
+            &format!("ALTER SEQUENCE directory_audit_audit_id_seq RESTART WITH {bad}"),
+        )
+        .await?;
+        append().await?;
+    }
+    for _ in 0..129 {
+        append().await?;
+    }
+    let (verified, added) = tokio::join!(audit::verify_chain(db), append());
+    added?;
+    let verified = verified?;
+    assert!(verified.ok && [258, 259].contains(&verified.checked_rows));
+    assert_eq!(verified.last_audit_id, Some(verified.checked_rows));
+    let complete = audit::verify_chain(db).await?;
+    assert!(complete.ok);
+    assert_eq!(complete.chain_rows, 259);
+    sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
+    Ok(())
+}
+
 async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
     let service = server::service(state.clone());
     let retired = sql(db, "SELECT 'consent_revoke_invalidation'::audit_event_kind")
@@ -683,7 +797,9 @@ async fn real_directory_and_operator_contracts() -> Result<()> {
         db.run_migrations(&url).await?;
         let state = AppState::new(config(&url), db.clone())?;
         public_index(&db, &state).await?;
+        audit_page_boundaries(&db, &state).await?;
         operator_audit(&db, &state).await?;
+        chain_batch_boundaries(&db).await?;
         admin_credentials(&db, &state).await?;
         surfaces(&state).await?;
         query_limits(&db, &state).await?;
@@ -861,6 +977,12 @@ async fn private_index_maintenance(
             .unwrap()
             .is_empty()
     );
+    let mut prior = confirmation(23, "Superseded");
+    prior["confirmed_at"] = json!(
+        (Utc::now() - chrono::Duration::minutes(10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    );
+    cli_json(load_cli(url, &prior, true)?)?;
     let mut short = confirmation(23, "Manual expiring");
     short["expires_at"] = json!(
         (Utc::now() + chrono::Duration::seconds(5))
@@ -897,11 +1019,26 @@ async fn private_index_maintenance(
         not_found_body(resolve(&service, &realm(24)).await).await?,
         missing
     );
+    assert!(!load_cli(url, &prior, true)?.status.success());
     let purged = cli_json(index_cli(
         url,
         &["purge-expired", "--reason", "expired local entries"],
     )?)?;
     assert!(purged["removed"].as_u64().unwrap() >= 2);
+    assert!(!load_cli(url, &prior, true)?.status.success());
+    assert_eq!(
+        not_found_body(resolve(&service, &realm(23)).await).await?,
+        missing
+    );
+    let fresh = confirmation(23, "Fresh");
+    cli_json(load_cli(url, &fresh, true)?)?;
+    checked_json(resolve(&service, &realm(23)).await, StatusCode::OK).await?;
+    sql(db,&format!("INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at) VALUES('{}','{{}}',now()-interval '26 hours',now()-interval '25 hours',now()-interval '26 hours')",realm(28))).await?;
+    cli_json(index_cli(
+        url,
+        &["purge-expired", "--reason", "elapsed fence"],
+    )?)?;
+    assert_eq!(index_count(db, &realm(28)).await?, 0);
     assert_eq!(
         index_count(db, &realm(24)).await?,
         1,

@@ -71,7 +71,7 @@ test("responsive audit controls retain rows, verification and failure states", a
     await expect(page.getByRole("row")).toHaveCount(3);
     await capture(page, "query-error-" + name);
     await page.route("**/_flagon/admin/audit?*", (r) =>
-      r.fulfill({ json: { events: [], next_since: null } }),
+      r.fulfill({ json: { events: [], next_before: null, next_after: null, has_more: false } }),
     );
     await page.getByRole("button", { name: /Load/ }).click();
     await expect(page.getByRole("row")).toHaveCount(1);
@@ -160,7 +160,7 @@ test("invalid limits cannot submit and Unicode details stay bounded plain text",
             },
           },
         ],
-        next_since: null,
+        next_before: null, next_after: null, has_more: false,
       },
     });
   });
@@ -303,7 +303,7 @@ test("full audit records preserve Unicode, clipboard content and large details",
           json: { type: "about:blank", title: "Unauthorized", status: 401 },
         })
       : route.fulfill({
-          json: { events: [{ ...events[0], detail }], next_since: null },
+          json: { events: [{ ...events[0], detail }], next_before: null, next_after: null, has_more: false },
         }),
   );
   await page.setViewportSize({ width: 390, height: 844 });
