@@ -179,13 +179,10 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
         development_mode,
         receive_policy_constraints: None,
         // Canonical inline rate-limit policy. The directory enforces a
-        // per-IP query windowed limit; expressed as a windowed policy entry. The
-        // ServiceDescribe `anyOf` requires `rate_limit_policy` or
-        // `rate_limit_policy_id`.
-        rate_limit_policy: Some(RateLimitPolicy::windowed_per_minute(
+        // per-IP query windowed limit; expressed as a windowed policy entry.
+        rate_limit_policy: RateLimitPolicy::windowed_per_minute(
             cfg.query_max_queries_per_ip_per_min,
-        )),
-        rate_limit_policy_id: None,
+        ),
         resource_kinds: vec![DirectoryResourceKind::Realm],
     };
     describe_body
@@ -351,8 +348,7 @@ mod tests {
             interop_surfaces: Vec::new(),
             invite_addressing: None,
             development_mode: true,
-            rate_limit_policy: Some(RateLimitPolicy::unspecified()),
-            rate_limit_policy_id: None,
+            rate_limit_policy: RateLimitPolicy::unspecified(),
             resource_kinds: vec![DirectoryResourceKind::Realm],
             extensions: Default::default(),
         };
