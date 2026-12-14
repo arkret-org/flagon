@@ -4,6 +4,11 @@ use tokio::signal;
 use tracing::info;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("flagon-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     server::config::prepare_process_environment()?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
