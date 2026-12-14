@@ -85,3 +85,10 @@ can be populated only through deployment-private maintenance that is not an
 Arkret interoperability surface and is never advertised by ServiceDescribe.
 
 Apache-2.0.
+
+## Container images
+
+Before the first stable release or to follow `main`, run `docker pull ghcr.io/arkret-org/flagon-server:edge` (or use `:main`).
+Only the highest stable release marked Latest on GitHub can update `:latest`.
+Pin deployments to `ghcr.io/arkret-org/flagon-server@sha256:<digest>` from the release notes.
+[Tag matrix, registries and token rotation](docs/container-images.md)
