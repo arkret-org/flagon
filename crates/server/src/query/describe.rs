@@ -60,7 +60,19 @@ pub async fn describe(depot: &mut Depot, res: &mut Response) {
     )
 )]
 #[cfg_attr(not(feature = "openapi"), handler)]
-pub async fn describe_role(depot: &mut Depot, res: &mut Response) {
+pub async fn describe_role(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if let Some(requested_kind) = req.query::<String>("service_kind")
+        && requested_kind != arkret_sdk::ServiceKind::DirectoryService.as_str()
+    {
+        crate::error::ApiErrorCode::ParamInvalid.render(
+            res,
+            format!(
+                "service_kind `{requested_kind}` is not served by {}",
+                arkret_sdk::ServiceKind::DirectoryService.as_str()
+            ),
+        );
+        return;
+    }
     render_describe(depot, res);
 }
 
@@ -225,6 +237,8 @@ mod tests {
             query_max_resolves_per_resource_per_min: 0,
             db_pool: crate::config::DbPoolConfig::default(),
             trusted_proxy: None,
+            deployment_profiles: Vec::new(),
+            pq_hybrid_tls_probe: None,
         }
     }
 
@@ -468,5 +482,27 @@ mod tests {
                     == "ak.operation_bundle.directory_service.private_contact_discovery.v1")
         );
         assert!(value.get("private_contact_discovery").is_none());
+    }
+
+    #[tokio::test]
+    async fn describe_role_rejects_mismatched_service_kind() {
+        use salvo::test::{ResponseExt, TestClient};
+        let service = Service::new(Router::with_path("_arkret/describe").get(describe_role));
+        let mut response = TestClient::get("http://local/_arkret/describe?service_kind=station")
+            .send(&service)
+            .await;
+        assert_eq!(response.status_code, Some(StatusCode::BAD_REQUEST));
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(content_type.contains("application/problem+json"), "{content_type}");
+        let body: serde_json::Value = response.take_json().await.unwrap();
+        assert_eq!(
+            body["type"],
+            json!("https://arkret.org/problems/param_invalid")
+        );
     }
 }

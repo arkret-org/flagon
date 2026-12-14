@@ -63,7 +63,7 @@ fn read_config_environment(path: &Path) -> anyhow::Result<Vec<(String, String)>>
         })?;
         if !is_allowed_config_key(&key) {
             anyhow::bail!(
-                "config {} contains unsupported key {key}; expected FLAGON_*, DATABASE_URL, or RUST_LOG",
+                "config {} contains unsupported key {key}; expected FLAGON_*, ARKRET_PQ_TLS_DEPLOYMENT_PROBE, DATABASE_URL, or RUST_LOG",
                 path.display()
             );
         }
@@ -73,7 +73,31 @@ fn read_config_environment(path: &Path) -> anyhow::Result<Vec<(String, String)>>
 }
 
 fn is_allowed_config_key(key: &str) -> bool {
-    key.starts_with("FLAGON_") || matches!(key, "DATABASE_URL" | "RUST_LOG")
+    key.starts_with("FLAGON_")
+        || matches!(
+            key,
+            "ARKRET_PQ_TLS_DEPLOYMENT_PROBE" | "DATABASE_URL" | "RUST_LOG"
+        )
+}
+
+pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
+pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] =
+    ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
+pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
+    "ak.profile.high_security_organization.v1",
+    "ak.profile.sovereign_deployment.v1",
+    "ak.profile.sovereign_enclave.v1",
+    "ak.profile.isolated_sovereign_network.v1",
+];
+
+pub fn is_valid_pq_tls_probe_value(value: &str) -> bool {
+    PQ_TLS_SUCCESS_VALUES.contains(&value.trim())
+}
+
+pub fn requires_pq_tls_probe(profiles: &[String]) -> bool {
+    profiles
+        .iter()
+        .any(|profile| PQ_TLS_APPLIES_TO_PROFILES.contains(&profile.trim()))
 }
 
 fn relevant_environment() -> Vec<(String, String)> {
@@ -159,6 +183,12 @@ pub struct AppConfig {
     /// When unset, the rate-limiter trusts `req.remote_addr()` only.
     /// Env: `FLAGON_TRUSTED_PROXY` (comma-separated IPs).
     pub trusted_proxy: Option<Vec<IpAddr>>,
+    /// Optional high-security / sovereign deployment profiles claimed by this deployment.
+    /// Env: `FLAGON_DEPLOYMENT_PROFILES` (comma-separated profile ids).
+    pub deployment_profiles: Vec<String>,
+    /// Optional PQ-hybrid TLS deployment probe evidence.
+    /// Env: `ARKRET_PQ_TLS_DEPLOYMENT_PROBE`.
+    pub pq_hybrid_tls_probe: Option<String>,
 }
 
 /// Pool sizing knobs for the diesel + deadpool PostgreSQL connection pool.
@@ -298,6 +328,33 @@ impl AppConfig {
 
         // P5 — trusted proxy allowlist for the rate-limiter.
         let trusted_proxy = parse_trusted_proxy(std::env::var("FLAGON_TRUSTED_PROXY").ok())?;
+        let deployment_profiles = std::env::var("FLAGON_DEPLOYMENT_PROFILES")
+            .ok()
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let pq_hybrid_tls_probe = std::env::var(PQ_TLS_DEPLOYMENT_PROBE_ENV).ok();
+        if let Some(probe) = pq_hybrid_tls_probe.as_deref()
+            && !is_valid_pq_tls_probe_value(probe)
+        {
+            anyhow::bail!(
+                "{PQ_TLS_DEPLOYMENT_PROBE_ENV} must be one of verified, x25519mlkem768, or tls13+x25519mlkem768"
+            );
+        }
+        if requires_pq_tls_probe(&deployment_profiles)
+            && !pq_hybrid_tls_probe
+                .as_deref()
+                .is_some_and(is_valid_pq_tls_probe_value)
+        {
+            anyhow::bail!(
+                "high-security or sovereign deployment profiles require {PQ_TLS_DEPLOYMENT_PROBE_ENV} to confirm X25519MLKEM768 without classical fallback"
+            );
+        }
 
         Ok(Self {
             bind,
@@ -317,6 +374,8 @@ impl AppConfig {
             query_max_resolves_per_resource_per_min,
             db_pool,
             trusted_proxy,
+            deployment_profiles,
+            pq_hybrid_tls_probe,
         })
     }
 }
@@ -456,6 +515,7 @@ mod tests {
             ("FLAGON_DB_POOL_MAX_SIZE", "0", "2"),
             ("FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS", "0", "1"),
             ("FLAGON_TRUSTED_PROXY", "localhost", "127.0.0.1, ::1"),
+            ("ARKRET_PQ_TLS_DEPLOYMENT_PROBE", "classical-only", "x25519mlkem768"),
             (
                 "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN",
                 "not-an-integer",
@@ -469,6 +529,10 @@ mod tests {
             );
             env.set(key, restore);
         }
+        env.set("FLAGON_DEPLOYMENT_PROFILES", "ak.profile.sovereign_deployment.v1");
+        assert!(AppConfig::from_env().is_ok());
+        env.set("ARKRET_PQ_TLS_DEPLOYMENT_PROBE", "");
+        assert!(AppConfig::from_env().is_err());
         assert_eq!(
             config_path_from_args(&["flagon".into(), "--config=a.env".into()])?,
             Some("a.env".into())

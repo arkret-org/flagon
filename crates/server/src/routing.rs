@@ -165,7 +165,8 @@ async fn readyz(depot: &mut Depot, res: &mut Response) {
     };
 
     let database = database_ready(state).await;
-    let ok = database.is_ok();
+    let pq_probe = evaluate_pq_tls_probe(state.config());
+    let ok = database.is_ok() && pq_probe.is_ok();
     if !ok {
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -176,7 +177,48 @@ async fn readyz(depot: &mut Depot, res: &mut Response) {
             Ok(()) => json!({ "ok": true }),
             Err(error) => json!({ "ok": false, "error": error }),
         },
+        "pq_hybrid_tls_probe": match pq_probe {
+            Ok(Some(status)) => json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": crate::config::requires_pq_tls_probe(&state.config().deployment_profiles),
+                "status": status,
+                "ok": true,
+            }),
+            Ok(None) => json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": false,
+                "status": "not_required",
+                "ok": true,
+            }),
+            Err(error) => json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": true,
+                "ok": false,
+                "error": error,
+            }),
+        },
     })));
+}
+
+fn evaluate_pq_tls_probe(cfg: &crate::config::AppConfig) -> Result<Option<String>, String> {
+    let required = crate::config::requires_pq_tls_probe(&cfg.deployment_profiles);
+    let configured = cfg.pq_hybrid_tls_probe.clone().or_else(|| {
+        std::env::var(crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV).ok()
+    });
+    match configured {
+        Some(value) if crate::config::is_valid_pq_tls_probe_value(&value) => {
+            Ok(Some(value.trim().to_owned()))
+        }
+        Some(_) => Err(format!(
+            "{} must be one of verified, x25519mlkem768, or tls13+x25519mlkem768",
+            crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV
+        )),
+        None if required => Err(format!(
+            "{} is required for configured high-security or sovereign deployment profiles",
+            crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV
+        )),
+        None => Ok(None),
+    }
 }
 
 #[handler]
@@ -427,5 +469,44 @@ mod tests {
             .await;
             assert_eq!(response.status_code, Some(StatusCode::NOT_FOUND));
         }
+    }
+
+    #[test]
+    fn pq_tls_probe_requires_evidence_when_sovereign_profile_is_configured() {
+        let mut cfg = crate::config::AppConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            metrics_bind: "127.0.0.1:0".parse().unwrap(),
+            public_base_url: "https://directory.test".into(),
+            service_id: arkret_sdk::DidCoreId::new("ak:did_core:web:directory.test").unwrap(),
+            service_did: arkret_sdk::Did::new("did:web:directory.test").unwrap(),
+            service_resolution: arkret_sdk::ResolutionCommitment {
+                did: arkret_sdk::Did::new("did:web:directory.test").unwrap(),
+                method_history_head: "head".into(),
+                version_id: "ver".into(),
+            },
+            trust_domain: "ak:trust_domain:local.test".into(),
+            database_url: "postgres://localhost/flagon".into(),
+            cors_allow_origin: None,
+            admin_csrf_token: None,
+            admin_token: None,
+            admin_token_rotation_window: std::time::Duration::from_secs(1800),
+            development_mode: true,
+            query_max_queries_per_ip_per_min: 0,
+            query_max_resolves_per_resource_per_min: 0,
+            db_pool: crate::config::DbPoolConfig::default(),
+            trusted_proxy: None,
+            deployment_profiles: vec!["ak.profile.sovereign_deployment.v1".into()],
+            pq_hybrid_tls_probe: None,
+        };
+        assert!(evaluate_pq_tls_probe(&cfg).is_err());
+
+        cfg.pq_hybrid_tls_probe = Some("classical-only".into());
+        assert!(evaluate_pq_tls_probe(&cfg).is_err());
+
+        cfg.pq_hybrid_tls_probe = Some("x25519mlkem768".into());
+        assert_eq!(
+            evaluate_pq_tls_probe(&cfg).unwrap(),
+            Some("x25519mlkem768".to_owned())
+        );
     }
 }
