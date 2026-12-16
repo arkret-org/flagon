@@ -9,8 +9,8 @@ fn public_read_bundle_matches_the_documented_directory_surface() {
             .expect("generated public_read bundle");
     for operation in [
         ServiceOperationId::FindDirectoryReadDescribeV1,
-        ServiceOperationId::FindDirectoryReadSearchRealmsV1,
-        ServiceOperationId::FindDirectoryReadResolveRealmV1,
+        ServiceOperationId::FindDirectoryRealmReadSearchV1,
+        ServiceOperationId::FindDirectoryRealmReadResolveV1,
     ] {
         assert!(bundle.contains(operation, BindingKind::HttpJson));
     }

@@ -21,9 +21,8 @@ use serde_json::{Value as JsonValue, json};
 use crate::config::AppConfig;
 use crate::state::AppState;
 
-pub(crate) const SUPPORTED_OPERATION_BUNDLES: &[&str] = &[
-    arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1,
-];
+pub(crate) const SUPPORTED_OPERATION_BUNDLES: &[&str] =
+    &[arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1];
 pub(crate) fn supports_http_operation(operation: arkret_wire::ServiceOperationId) -> bool {
     if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation_id {
         return true;
@@ -263,7 +262,7 @@ mod tests {
             "plaintext_visibility",
             "verified_profiles",
             "interop_surfaces",
-            "development_mode",
+            "development_only",
         ] {
             assert!(
                 value.get(required).is_some(),
@@ -271,7 +270,7 @@ mod tests {
             );
         }
 
-        assert_eq!(value["development_mode"], true);
+        assert_eq!(value["development_only"], true);
         assert_eq!(value["trust_domain"], "ak:trust_domain:local.test");
         assert_eq!(value["service_id"], "ak:did_core:web:directory.test");
         assert_eq!(value["service_resolution"]["did"], "did:web:directory.test");
@@ -306,9 +305,7 @@ mod tests {
         );
         assert_eq!(
             value["supported_operation_bundles"],
-            json!([
-                "ak.operation_bundle.directory_service.public_read.v1"
-            ])
+            json!(["ak.operation_bundle.directory_service.public_read.v1"])
         );
         assert!(value.get("x_flagon_limitations").is_none());
     }
@@ -399,7 +396,7 @@ mod tests {
             "verified_profiles",
             "interop_surfaces",
             "invite_addressing",
-            "development_mode",
+            "development_only",
             "rate_limit_policy",
             "rate_limit_policy_id",
             "egress_network_policy",
@@ -498,7 +495,10 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        assert!(content_type.contains("application/problem+json"), "{content_type}");
+        assert!(
+            content_type.contains("application/problem+json"),
+            "{content_type}"
+        );
         let body: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
             body["type"],

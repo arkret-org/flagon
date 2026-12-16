@@ -76,8 +76,8 @@ fn directory_router() -> Router {
     // handled per-handler where applicable).
     let query_routes = Router::new()
         .push(Router::with_path("describe").get(query::describe::describe))
-        .push(Router::with_path("search-realms").post(query::realm::search_realms))
-        .push(Router::with_path("resolve-realm").post(query::realm::resolve_realm));
+        .push(Router::with_path("realms/search").post(query::realm::search_realms))
+        .push(Router::with_path("realms/resolve").post(query::realm::resolve_realm));
 
     // Directory current-v1 is permanently read-only. No protocol write route
     // or compatibility alias is mounted.
@@ -101,7 +101,8 @@ async fn operation_binding_middleware(
     if !arkret_sdk::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         .is_some_and(query::describe::supports_http_operation)
     {
-        ApiErrorCode::UnrecognizedEndpoint.render(res, "no advertised operation for this method and path");
+        ApiErrorCode::UnrecognizedEndpoint
+            .render(res, "no advertised operation for this method and path");
         ctrl.skip_rest();
         return;
     }
@@ -202,9 +203,8 @@ async fn readyz(depot: &mut Depot, res: &mut Response) {
 
 fn evaluate_pq_tls_probe(cfg: &crate::config::AppConfig) -> Result<Option<String>, String> {
     let required = crate::config::requires_pq_tls_probe(&cfg.deployment_profiles);
-    let configured = cfg.pq_hybrid_tls_probe.clone().or_else(|| {
-        std::env::var(crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV).ok()
-    });
+    // AppConfig already captured and validated the deployment environment at startup.
+    let configured = cfg.pq_hybrid_tls_probe.clone();
     match configured {
         Some(value) if crate::config::is_valid_pq_tls_probe_value(&value) => {
             Ok(Some(value.trim().to_owned()))

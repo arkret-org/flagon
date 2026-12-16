@@ -67,14 +67,14 @@ async fn sql(db: &Db, statement: &str) -> Result<()> {
 }
 
 async fn search(service: &Service, body: Value) -> Response {
-    TestClient::post("https://directory.test/_arkret/find/directory/search-realms")
+    TestClient::post("https://directory.test/_arkret/find/directory/realms/search")
         .json(&body)
         .send(service)
         .await
 }
 
 async fn resolve(service: &Service, realm_id: &str) -> Response {
-    TestClient::post("https://directory.test/_arkret/find/directory/resolve-realm")
+    TestClient::post("https://directory.test/_arkret/find/directory/realms/resolve")
         .json(&json!({"realm_id": realm_id}))
         .send(service)
         .await
@@ -154,8 +154,7 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         Some(arkret_sdk::ErrorCode::ParamInvalid)
     );
     assert_eq!(malformed["reason_code"], "invalid_cursor");
-    for path in ["search-realms", "resolve-realm"] {
-        let operation = format!("ak.find.directory.read.{}.v1", path.replace('-', "_"));
+    for path in ["realms/search", "realms/resolve"] {
         let response = TestClient::post(format!(
             "https://directory.test/_arkret/find/directory/{path}"
         ))
@@ -720,13 +719,7 @@ async fn surfaces(state: &AppState) -> Result<()> {
             true
         );
     }
-    for (path, operation) in [
-        ("_arkret/describe", "ak.server.read.describe.v1"),
-        (
-            "_arkret/find/directory/describe",
-            "ak.find.directory.read.describe.v1",
-        ),
-    ] {
+    for path in ["_arkret/describe", "_arkret/find/directory/describe"] {
         let value = checked_json(
             TestClient::get(format!("https://directory.test/{path}"))
                 .send(&service)
@@ -760,7 +753,7 @@ async fn surfaces(state: &AppState) -> Result<()> {
             } else {
                 serde_norway::from_str(&response.take_string().await?)?
             };
-            assert!(body["paths"]["/_arkret/find/directory/search-realms"]["post"].is_object());
+            assert!(body["paths"]["/_arkret/find/directory/realms/search"]["post"].is_object());
         }
     }
     checked_json(

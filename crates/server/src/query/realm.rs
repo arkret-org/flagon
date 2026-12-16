@@ -65,7 +65,7 @@ impl TryFrom<PublicRealmRow> for PublicRealmDirectoryEntry {
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_SEARCH_REALMS_V1,
+        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
         tags("query"),
         request_body = DirectorySearchRealmsRequestBody,
         responses(
@@ -114,7 +114,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }
     let limit = body.limit.unwrap_or(20).min(100) as i64;
     let filter_digest = match arkret_server::cursor_filter_digest(&serde_json::json!({
-        "operation": arkret_sdk::ServiceOperationId::FIND_DIRECTORY_READ_SEARCH_REALMS_V1,
+        "operation": arkret_sdk::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
         "query": needle,
         "limit": limit,
     })) {
@@ -236,7 +236,7 @@ async fn load_search_rows(
 #[cfg_attr(
     feature = "openapi",
     salvo::oapi::endpoint(
-        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_READ_RESOLVE_REALM_V1,
+        operation_id = arkret_wire::ServiceOperationId::FIND_DIRECTORY_REALM_READ_RESOLVE_V1,
         tags("query"),
         request_body = DirectoryResolveRealmRequestBody,
         responses(

@@ -125,18 +125,18 @@ mod tests {
             std::collections::BTreeSet::from([
                 "/_arkret/describe",
                 "/_arkret/find/directory/describe",
-                "/_arkret/find/directory/resolve-realm",
-                "/_arkret/find/directory/search-realms",
+                "/_arkret/find/directory/realms/resolve",
+                "/_arkret/find/directory/realms/search",
                 "/_flagon/admin/audit",
                 "/_flagon/admin/audit/verify",
                 "/health",
                 "/readyz",
             ])
         );
-        let search = &paths["/_arkret/find/directory/search-realms"]["post"];
+        let search = &paths["/_arkret/find/directory/realms/search"]["post"];
         assert_eq!(
             search["operationId"],
-            "ak.find.directory.read.search_realms.v1"
+            "ak.find.directory.realm.read.search.v1"
         );
         assert!(
             search
