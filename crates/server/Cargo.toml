@@ -32,7 +32,6 @@ arkret-canonical.workspace = true
 arkret-identifiers = { workspace = true, features = ["diesel"] }
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
-arkret-rate-limit.workspace = true
 arkret-server.workspace = true
 arkret-wire.workspace = true
 flagon-contracts.workspace = true

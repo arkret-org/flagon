@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use arkret_rate_limit::{FixedWindowConfig, MemoryFixedWindowRateLimiter};
+use arkret_server::{FixedWindowConfig, MemoryFixedWindowRateLimiter};
 use arkret_wire::DidCoreId;
 
 use crate::config::AppConfig;
