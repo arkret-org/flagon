@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use arkret_sdk::{Did, DidCoreId, ResolutionCommitment, project_did_to_core_id};
+use arkret_models_identity::ResolutionCommitment;
+use arkret_wire::{Did, DidCoreId, project_did_to_core_id};
 const CONFIG_ARG: &str = "--config";
 const NO_ENV_OVERRIDES_ARG: &str = "--no-env-overrides";
 
@@ -81,8 +82,7 @@ fn is_allowed_config_key(key: &str) -> bool {
 }
 
 pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
-pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] =
-    ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
+pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] = ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
 pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
     "ak.profile.high_security_organization.v1",
     "ak.profile.sovereign_deployment.v1",
@@ -254,7 +254,7 @@ impl AppConfig {
         // exists so the in-process conformance harness keeps booting.
         let trust_domain = std::env::var("FLAGON_TRUST_DOMAIN")
             .unwrap_or_else(|_| "ak:trust_domain:local.test".to_owned());
-        if arkret_sdk::TrustDomainId::new(trust_domain.clone()).is_err() {
+        if arkret_wire::TrustDomainId::new(trust_domain.clone()).is_err() {
             anyhow::bail!(
                 "FLAGON_TRUST_DOMAIN={trust_domain} is not a valid `ak:trust_domain:` identifier"
             );
@@ -515,7 +515,11 @@ mod tests {
             ("FLAGON_DB_POOL_MAX_SIZE", "0", "2"),
             ("FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS", "0", "1"),
             ("FLAGON_TRUSTED_PROXY", "localhost", "127.0.0.1, ::1"),
-            ("ARKRET_PQ_TLS_DEPLOYMENT_PROBE", "classical-only", "x25519mlkem768"),
+            (
+                "ARKRET_PQ_TLS_DEPLOYMENT_PROBE",
+                "classical-only",
+                "x25519mlkem768",
+            ),
             (
                 "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN",
                 "not-an-integer",
@@ -529,7 +533,10 @@ mod tests {
             );
             env.set(key, restore);
         }
-        env.set("FLAGON_DEPLOYMENT_PROFILES", "ak.profile.sovereign_deployment.v1");
+        env.set(
+            "FLAGON_DEPLOYMENT_PROFILES",
+            "ak.profile.sovereign_deployment.v1",
+        );
         assert!(AppConfig::from_env().is_ok());
         env.set("ARKRET_PQ_TLS_DEPLOYMENT_PROBE", "");
         assert!(AppConfig::from_env().is_err());

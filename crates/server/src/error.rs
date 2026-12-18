@@ -8,7 +8,7 @@ use salvo::prelude::*;
 pub(crate) fn render_problem(
     res: &mut Response,
     status: StatusCode,
-    envelope: arkret_sdk::Problem,
+    envelope: arkret_wire::Problem,
 ) {
     let problem = envelope.with_status(status.as_u16());
     let mut output = salvo::http::Problem::new(status)
@@ -43,50 +43,53 @@ impl ApiErrorCode {
 
     // -------- canonical Arkret codes used here --------
     #[allow(non_upper_case_globals)]
-    pub const JsonInvalid: Self =
-        Self::new(arkret_sdk::ErrorCode::JSON_INVALID, StatusCode::BAD_REQUEST);
+    pub const JsonInvalid: Self = Self::new(
+        arkret_wire::ErrorCode::JSON_INVALID,
+        StatusCode::BAD_REQUEST,
+    );
     #[allow(non_upper_case_globals)]
     pub const QueryInvalid: Self = Self::new(
-        arkret_sdk::ErrorCode::QUERY_INVALID,
+        arkret_wire::ErrorCode::QUERY_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const SchemaViolation: Self = Self::new(
-        arkret_sdk::ErrorCode::SCHEMA_VIOLATION,
+        arkret_wire::ErrorCode::SCHEMA_VIOLATION,
         StatusCode::UNPROCESSABLE_ENTITY,
     );
     #[allow(non_upper_case_globals)]
     pub const ParamInvalid: Self = Self::new(
-        arkret_sdk::ErrorCode::PARAM_INVALID,
+        arkret_wire::ErrorCode::PARAM_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const CursorExpired: Self =
-        Self::new(arkret_sdk::ErrorCode::CURSOR_EXPIRED, StatusCode::GONE);
+        Self::new(arkret_wire::ErrorCode::CURSOR_EXPIRED, StatusCode::GONE);
     #[allow(non_upper_case_globals)]
     pub const CursorIntegrityInvalid: Self = Self::new(
-        arkret_sdk::ErrorCode::CURSOR_INTEGRITY_INVALID,
+        arkret_wire::ErrorCode::CURSOR_INTEGRITY_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const Unauthenticated: Self = Self::new(
-        arkret_sdk::ErrorCode::UNAUTHENTICATED,
+        arkret_wire::ErrorCode::UNAUTHENTICATED,
         StatusCode::UNAUTHORIZED,
     );
     #[allow(non_upper_case_globals)]
-    pub const NotFound: Self = Self::new(arkret_sdk::ErrorCode::NOT_FOUND, StatusCode::NOT_FOUND);
+    pub const NotFound: Self = Self::new(arkret_wire::ErrorCode::NOT_FOUND, StatusCode::NOT_FOUND);
     #[allow(non_upper_case_globals)]
     pub const RateLimited: Self = Self::new(
-        arkret_sdk::ErrorCode::RATE_LIMITED,
+        arkret_wire::ErrorCode::RATE_LIMITED,
         StatusCode::TOO_MANY_REQUESTS,
     );
     #[allow(non_upper_case_globals)]
     pub const UnrecognizedEndpoint: Self = Self::new(
-        arkret_sdk::ErrorCode::UNRECOGNIZED_ENDPOINT, StatusCode::NOT_FOUND,
+        arkret_wire::ErrorCode::UNRECOGNIZED_ENDPOINT,
+        StatusCode::NOT_FOUND,
     );
     #[allow(non_upper_case_globals)]
     pub const InternalError: Self = Self::new(
-        arkret_sdk::ErrorCode::INTERNAL_ERROR,
+        arkret_wire::ErrorCode::INTERNAL_ERROR,
         StatusCode::INTERNAL_SERVER_ERROR,
     );
     #[allow(non_upper_case_globals)]
@@ -95,7 +98,7 @@ impl ApiErrorCode {
     }
 
     pub fn http_status(self) -> StatusCode {
-        arkret_sdk::error_code_http_status(self.code)
+        arkret_wire::error_code_http_status(self.code)
             .and_then(|status| StatusCode::from_u16(status).ok())
             .unwrap_or(self.fallback_status)
     }
@@ -105,8 +108,8 @@ impl ApiErrorCode {
         render_problem(
             res,
             self.http_status(),
-            arkret_sdk::Problem::from_code(self.wire_code(), message)
-                .with_instance(arkret_sdk::new_prefixed_uuid7("ak:request:")),
+            arkret_wire::Problem::from_code(self.wire_code(), message)
+                .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
         );
     }
 }

@@ -98,7 +98,7 @@ async fn operation_binding_middleware(
         return;
     }
 
-    if !arkret_sdk::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+    if !arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
         .is_some_and(query::describe::supports_http_operation)
     {
         ApiErrorCode::UnrecognizedEndpoint
@@ -396,11 +396,11 @@ async fn api_not_found(res: &mut Response) {
     render_problem(
         res,
         StatusCode::NOT_FOUND,
-        arkret_sdk::Problem::from_code(
-            arkret_sdk::ErrorCode::UNRECOGNIZED_ENDPOINT,
+        arkret_wire::Problem::from_code(
+            arkret_wire::ErrorCode::UNRECOGNIZED_ENDPOINT,
             "no such directory route",
         )
-        .with_instance(arkret_sdk::new_prefixed_uuid7("ak:request:")),
+        .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
     );
 }
 
@@ -477,10 +477,10 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             metrics_bind: "127.0.0.1:0".parse().unwrap(),
             public_base_url: "https://directory.test".into(),
-            service_id: arkret_sdk::DidCoreId::new("ak:did_core:web:directory.test").unwrap(),
-            service_did: arkret_sdk::Did::new("did:web:directory.test").unwrap(),
-            service_resolution: arkret_sdk::ResolutionCommitment {
-                did: arkret_sdk::Did::new("did:web:directory.test").unwrap(),
+            service_id: arkret_wire::DidCoreId::new("ak:did_core:web:directory.test").unwrap(),
+            service_did: arkret_wire::Did::new("did:web:directory.test").unwrap(),
+            service_resolution: arkret_models_identity::ResolutionCommitment {
+                did: arkret_wire::Did::new("did:web:directory.test").unwrap(),
                 method_history_head: "head".into(),
                 version_id: "ver".into(),
             },

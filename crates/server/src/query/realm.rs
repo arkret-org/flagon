@@ -1,11 +1,12 @@
 //! Public Realm metadata reads. Directory results are discovery hints, never
 //! membership, join, history, capability or current-authority evidence.
 
-use arkret_sdk::{
+use arkret_models_discovery::{
     DirectoryRealmSearchResponseBody, DirectoryResolveRealmRequestBody,
-    DirectorySearchRealmsRequestBody, PublicRealmDirectoryEntry, PublicRealmMetadata, RealmId,
+    DirectorySearchRealmsRequestBody, PublicRealmDirectoryEntry, PublicRealmMetadata,
 };
 use arkret_server::CursorBindingContext;
+use arkret_wire::RealmId;
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use horme::RunQueryDsl;
@@ -114,7 +115,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }
     let limit = body.limit.unwrap_or(20).min(100) as i64;
     let filter_digest = match arkret_server::cursor_filter_digest(&serde_json::json!({
-        "operation": arkret_sdk::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
+        "operation": arkret_wire::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
         "query": needle,
         "limit": limit,
     })) {

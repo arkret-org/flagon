@@ -2,7 +2,8 @@
 use std::io::Read;
 
 use anyhow::{Context, bail, ensure};
-use arkret_sdk::{Discoverability, PublicRealmDirectoryEntry, PublicRealmMetadata, RealmId};
+use arkret_models_discovery::{PublicRealmDirectoryEntry, PublicRealmMetadata};
+use arkret_wire::{Discoverability, RealmId};
 use chrono::{DateTime, Duration, Utc};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel_async::AsyncConnection;

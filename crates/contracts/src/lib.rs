@@ -1,6 +1,7 @@
 //! Shared audit-only operator-admin HTTP contracts for flagon.
 
-pub use arkret_sdk::{DidCoreId, DirectoryResourceKind};
+pub use arkret_models_discovery::DirectoryResourceKind;
+pub use arkret_wire::DidCoreId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 

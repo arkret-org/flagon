@@ -11,7 +11,8 @@ readme.workspace = true
 authors.workspace = true
 
 [dependencies]
-arkret-sdk.workspace = true
+arkret-wire.workspace = true
+arkret-models-discovery.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true

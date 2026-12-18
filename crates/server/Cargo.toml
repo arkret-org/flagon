@@ -29,17 +29,11 @@ openapi = ["salvo/oapi", "arkret-models-discovery/openapi", "dep:serde_norway"]
 pq-sys.workspace = true
 horme.workspace = true
 arkret-canonical.workspace = true
-arkret-egress-reqwest.workspace = true
 arkret-identifiers = { workspace = true, features = ["diesel"] }
-arkret-identity.workspace = true
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
-arkret-policy.workspace = true
 arkret-rate-limit.workspace = true
-arkret-schema.workspace = true
-arkret-sdk.workspace = true
 arkret-server.workspace = true
-arkret-signatures.workspace = true
 arkret-wire.workspace = true
 flagon-contracts.workspace = true
 
@@ -54,7 +48,6 @@ dotenvy.workspace = true
 ed25519-dalek.workspace = true
 hmac.workspace = true
 rand.workspace = true
-reqwest.workspace = true
 salvo.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -253,7 +253,7 @@ impl TryFrom<AuditDbRow> for AuditEvent {
             resource_id: row.resource_id,
             actor_id: row
                 .actor_id
-                .map(arkret_sdk::DidCoreId::new)
+                .map(arkret_wire::DidCoreId::new)
                 .transpose()
                 .map_err(|error| error.to_string())?,
             authenticated_credential_id: row

@@ -13,11 +13,11 @@ pub(crate) fn render_cursor_error(
             crate::error::render_problem(
                 response,
                 ApiErrorCode::ParamInvalid.http_status(),
-                arkret_sdk::Problem::from_code(arkret_sdk::ErrorCode::PARAM_INVALID, message)
-                    .with_instance(arkret_sdk::new_prefixed_uuid7("ak:request:"))
+                arkret_wire::Problem::from_code(arkret_wire::ErrorCode::PARAM_INVALID, message)
+                    .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:"))
                     .with_extension(
                         "reason_code",
-                        serde_json::json!(arkret_sdk::ReasonCode::INVALID_CURSOR),
+                        serde_json::json!(arkret_wire::ReasonCode::INVALID_CURSOR),
                     ),
             );
         }
@@ -60,8 +60,11 @@ mod cursor_error_tests {
             let mut response = Response::new();
             render_cursor_error(&mut response, error);
             assert_eq!(response.status_code.unwrap().as_u16(), status);
-            let problem: arkret_sdk::Problem = response.take_json().await.unwrap();
-            assert_eq!(problem.error_code(), arkret_sdk::ErrorCode::from_wire(code));
+            let problem: arkret_wire::Problem = response.take_json().await.unwrap();
+            assert_eq!(
+                problem.error_code(),
+                arkret_wire::ErrorCode::from_wire(code)
+            );
             if code == "param_invalid" {
                 assert_eq!(problem.extensions["reason_code"], "invalid_cursor");
             }

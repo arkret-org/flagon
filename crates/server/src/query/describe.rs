@@ -2,7 +2,7 @@
 //!
 //! The response is the canonical `ServiceDescribe`
 //! shape (`trust_domain` included). Validated via
-//! [`arkret_sdk::ServiceDescribe::validate`] BEFORE serialisation; a
+//! [`arkret_models_discovery::ServiceDescribe::validate`] BEFORE serialisation; a
 //! validation failure renders an `internal_error` rather than letting a
 //! malformed `verified_profiles + development_mode=true` slip through.
 //!
@@ -10,11 +10,12 @@
 
 use std::collections::BTreeMap;
 
-use arkret_sdk::{
+use arkret_models_discovery::{
     AuthenticationMetadata, DirectoryResourceKind, EgressNetworkPolicy, InteropSurfaceEntry,
     PlaintextVisibility, RateLimitPolicy, ServerLimits, ServiceDescribe, TransportBinding,
-    TrustDomainId, VerifiedProfileEntry,
+    VerifiedProfileEntry,
 };
+use arkret_wire::TrustDomainId;
 use salvo::prelude::*;
 use serde_json::{Value as JsonValue, json};
 
@@ -61,13 +62,13 @@ pub async fn describe(depot: &mut Depot, res: &mut Response) {
 #[cfg_attr(not(feature = "openapi"), handler)]
 pub async fn describe_role(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     if let Some(requested_kind) = req.query::<String>("service_kind")
-        && requested_kind != arkret_sdk::ServiceKind::DirectoryService.as_str()
+        && requested_kind != arkret_wire::ServiceKind::DirectoryService.as_str()
     {
         crate::error::ApiErrorCode::ParamInvalid.render(
             res,
             format!(
                 "service_kind `{requested_kind}` is not served by {}",
-                arkret_sdk::ServiceKind::DirectoryService.as_str()
+                arkret_wire::ServiceKind::DirectoryService.as_str()
             ),
         );
         return;
@@ -151,7 +152,8 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
     // directory-scope note rides in an `x_flagon_*` extension key since
     // the object is `additionalProperties: false` apart from `x_*`.
     let mut plaintext_visibility = PlaintextVisibility::none();
-    plaintext_visibility.max_visibility = Some(arkret_sdk::PlaintextMaxVisibility::None);
+    plaintext_visibility.max_visibility =
+        Some(arkret_models_discovery::PlaintextMaxVisibility::None);
     plaintext_visibility
         .extra
         .insert(
@@ -171,8 +173,8 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
         service_id,
         service_resolution: cfg.service_resolution.clone(),
         trust_domain,
-        service_kind: arkret_sdk::ServiceKind::DirectoryService,
-        protocol_version: arkret_sdk::ServiceProtocolVersion::V1,
+        service_kind: arkret_wire::ServiceKind::DirectoryService,
+        protocol_version: arkret_models_discovery::ServiceProtocolVersion::V1,
         supported_profiles,
         profile_bindings: BTreeMap::new(),
         supported_operation_bundles,
@@ -208,7 +210,8 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
 mod tests {
     use std::time::Duration;
 
-    use arkret_sdk::{Did, DidCoreId, ResolutionCommitment};
+    use arkret_models_identity::ResolutionCommitment;
+    use arkret_wire::{Did, DidCoreId};
 
     use super::*;
 
@@ -217,7 +220,7 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             metrics_bind: "127.0.0.1:9095".parse().unwrap(),
             public_base_url: "http://directory.test".to_owned(),
-            service_id: arkret_sdk::DidCoreId::new("ak:did_core:web:directory.test")
+            service_id: arkret_wire::DidCoreId::new("ak:did_core:web:directory.test")
                 .expect("valid service id"),
             service_did: Did::new("did:web:directory.test").unwrap(),
             service_resolution: ResolutionCommitment {
@@ -324,8 +327,8 @@ mod tests {
                 version_id: "did-web-document-version-fixture".to_owned(),
             },
             trust_domain: TrustDomainId::new("ak:trust_domain:local.test").unwrap(),
-            service_kind: arkret_sdk::ServiceKind::DirectoryService,
-            protocol_version: arkret_sdk::ServiceProtocolVersion::V1,
+            service_kind: arkret_wire::ServiceKind::DirectoryService,
+            protocol_version: arkret_models_discovery::ServiceProtocolVersion::V1,
             supported_profiles: vec!["ak.profile.directory_service.v1".to_owned()],
             profile_bindings: BTreeMap::new(),
             supported_operation_bundles: vec![
@@ -344,7 +347,7 @@ mod tests {
             receive_policy_constraints: None,
             verified_profiles: vec![VerifiedProfileEntry {
                 profile_id: "ak.profile.directory_service.v1".to_owned(),
-                claim_kind: arkret_sdk::ConformanceVerifiedKind::ConformanceVerified,
+                claim_kind: arkret_models_discovery::ConformanceVerifiedKind::ConformanceVerified,
                 verification_run_id: "test-run".to_owned(),
                 artifact_digest:
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"

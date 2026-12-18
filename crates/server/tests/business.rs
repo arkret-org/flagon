@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use arkret_sdk::{Did, DidCoreId, ResolutionCommitment};
+use arkret_models_identity::ResolutionCommitment;
+use arkret_wire::{Did, DidCoreId};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use chrono::Utc;
@@ -148,10 +149,10 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         StatusCode::BAD_REQUEST,
     )
     .await?;
-    let problem: arkret_sdk::Problem = serde_json::from_value(malformed.clone())?;
+    let problem: arkret_wire::Problem = serde_json::from_value(malformed.clone())?;
     assert_eq!(
         problem.error_code(),
-        Some(arkret_sdk::ErrorCode::ParamInvalid)
+        Some(arkret_wire::ErrorCode::ParamInvalid)
     );
     assert_eq!(malformed["reason_code"], "invalid_cursor");
     for path in ["realms/search", "realms/resolve"] {
@@ -992,7 +993,8 @@ async fn private_index_maintenance(
     assert!(!load_cli(url, &first, false)?.status.success());
     assert_eq!(index_count(db, &realm(20)).await?, 0);
     let loaded = cli_json(load_cli(url, &first, true)?)?;
-    let entry: arkret_sdk::PublicRealmDirectoryEntry = serde_json::from_value(loaded.clone())?;
+    let entry: arkret_models_discovery::PublicRealmDirectoryEntry =
+        serde_json::from_value(loaded.clone())?;
     entry.validate()?;
     assert_eq!(
         checked_json(resolve(&service, &realm(20)).await, StatusCode::OK).await?,
