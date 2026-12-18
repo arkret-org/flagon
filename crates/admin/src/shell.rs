@@ -348,8 +348,10 @@ fn verify(scope: &Scope, state: AuditState) {
                 state.verification.revise(|value| {
                     *value = Some(VerificationSnapshot {
                         service,
-                        completed_at: chrono::Utc::now()
-                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        completed_at: arkret_canonical::Timestamp::now()
+                            .utc_datetime()
+                            .strftime("%Y-%m-%dT%H:%M:%SZ")
+                            .to_string(),
                         verdict: payload,
                     })
                 });
@@ -390,9 +392,12 @@ fn audit_query(
     }
     let mut parameters = vec![("limit", limit.to_string())];
     if !since.trim().is_empty() {
-        chrono::DateTime::parse_from_rfc3339(since.trim()).map_err(|_| {
-            "Since must include a valid date, time and UTC Z or timezone offset.".to_owned()
-        })?;
+        since
+            .trim()
+            .parse::<arkret_canonical::Timestamp>()
+            .map_err(|_| {
+                "Since must include a valid date, time and UTC Z or timezone offset.".to_owned()
+            })?;
         parameters.push(("since", since.trim().to_owned()));
     }
     Ok(parameters)

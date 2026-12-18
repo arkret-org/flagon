@@ -2,12 +2,13 @@
 use std::io::Read;
 
 use anyhow::{Context, bail, ensure};
+use arkret_canonical::Timestamp;
 use arkret_models_discovery::{PublicRealmDirectoryEntry, PublicRealmMetadata};
 use arkret_wire::{Discoverability, RealmId};
-use chrono::{DateTime, Duration, Utc};
 use diesel::sql_types::{Jsonb, Text, Timestamptz};
 use diesel_async::AsyncConnection;
 use horme::{OptionalExtension, RunQueryDsl};
+use jiff::SignedDuration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,14 +28,14 @@ pub struct PublicIndexConfirmation {
     pub public_metadata: PublicRealmMetadata,
     pub discoverability: Discoverability,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub confirmed_at: DateTime<Utc>,
+    pub confirmed_at: Timestamp,
     #[serde(with = "arkret_canonical::serde_helpers::canonical_timestamp")]
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     pub reason: String,
 }
 
 impl PublicIndexConfirmation {
-    fn validate(&self, now: DateTime<Utc>) -> anyhow::Result<()> {
+    fn validate(&self, now: Timestamp) -> anyhow::Result<()> {
         ensure!(
             self.discoverability == Discoverability::Public,
             "only explicitly confirmed public metadata may be loaded; use remove for a privacy change"
@@ -46,7 +47,8 @@ impl PublicIndexConfirmation {
             "confirmation must already be effective and not expired"
         );
         ensure!(
-            self.expires_at <= self.confirmed_at + Duration::seconds(MAX_CONFIRMATION_SECONDS),
+            self.expires_at
+                <= self.confirmed_at + SignedDuration::from_secs(MAX_CONFIRMATION_SECONDS),
             "confirmation exceeds the deployment maximum of 24 hours"
         );
         Ok(())
@@ -133,7 +135,7 @@ mod rows {
     #[derive(diesel::QueryableByName)]
     pub(super) struct ContextRow {
         #[diesel(sql_type = Timestamptz)]
-        pub now: DateTime<Utc>,
+        pub now: Timestamp,
         #[diesel(sql_type = Text)]
         pub role: String,
         #[diesel(sql_type = Text)]
@@ -144,7 +146,7 @@ mod rows {
     #[derive(diesel::QueryableByName)]
     pub(super) struct IndexedAt {
         #[diesel(sql_type = Timestamptz)]
-        pub indexed_at: DateTime<Utc>,
+        pub indexed_at: Timestamp,
     }
 }
 
@@ -192,7 +194,7 @@ pub async fn execute(db: &Db, command: MaintenanceCommand) -> anyhow::Result<Val
                 // Keep a bounded fence so a delayed pre-removal confirmation cannot resurrect a row.
                 diesel::sql_query("INSERT INTO directory_public_realm_entries (realm_id, public_metadata, indexed_at, expires_at, confirmed_public_at, removed_at) VALUES ($1,'{}',$2,$3,NULL,$2) ON CONFLICT(realm_id) DO UPDATE SET public_metadata='{}', indexed_at=EXCLUDED.indexed_at, expires_at=EXCLUDED.expires_at, confirmed_public_at=NULL, removed_at=EXCLUDED.removed_at")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Timestamptz,_>(context.now)
-                    .bind::<Timestamptz,_>(context.now + Duration::seconds(MAX_CONFIRMATION_SECONDS)).execute(conn).await?;
+                    .bind::<Timestamptz,_>(context.now + SignedDuration::from_secs(MAX_CONFIRMATION_SECONDS)).execute(conn).await?;
                 (AuditEventKind::AdminResourceDeleted, Some(realm_id.to_string()), json!({"operation":"local_index_remove","reason":reason,"hidden":true,"database_identity":identity}), json!({"hidden":true}))
             }
             MaintenanceCommand::PurgeExpired { reason } => {
@@ -223,9 +225,9 @@ mod tests {
     use super::*;
     #[test]
     fn nonpublic_invalid_and_stale_confirmations_are_rejected() {
-        let now = DateTime::parse_from_rfc3339("2026-10-20T00:00:00.000Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-10-20T00:00:00.000Z"
+            .parse::<arkret_canonical::Timestamp>()
+            .unwrap();
         let value = json!({"realm_id":"ak:realm:AXXwKm5bWs7Plj3J5iRyqGeeNU99_oZCMnjtWom6sFeR","public_metadata":{"display_name":"Public hint"},"discoverability":"public","confirmed_at":"2026-10-20T00:00:00.000Z","expires_at":"2026-10-20T01:00:00.000Z","reason":"manual public confirmation"});
         let valid: PublicIndexConfirmation = serde_json::from_value(value.clone()).unwrap();
         valid.validate(now).unwrap();
@@ -251,10 +253,10 @@ mod tests {
         invalid.expires_at = now;
         assert!(invalid.validate(now).is_err());
         invalid = valid.clone();
-        invalid.confirmed_at = now + Duration::seconds(1);
+        invalid.confirmed_at = now + SignedDuration::from_secs(1);
         assert!(invalid.validate(now).is_err());
         invalid = valid;
-        invalid.expires_at = now + Duration::hours(25);
+        invalid.expires_at = now + SignedDuration::from_hours(25);
         assert!(invalid.validate(now).is_err());
         assert!(command_from_args(&["load".into(), "missing.json".into()]).is_err());
         assert!(command_from_args(&["announce".into()]).is_err());

@@ -28,7 +28,7 @@ openapi = ["salvo/oapi", "arkret-models-discovery/openapi", "dep:serde_norway"]
 [dependencies]
 pq-sys.workspace = true
 horme.workspace = true
-arkret-canonical.workspace = true
+arkret-canonical = { workspace = true, features = ["postgres"] }
 arkret-identifiers = { workspace = true, features = ["diesel"] }
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
@@ -38,7 +38,7 @@ flagon-contracts.workspace = true
 
 anyhow.workspace = true
 base64.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 deadpool.workspace = true
 diesel.workspace = true
 diesel-async.workspace = true

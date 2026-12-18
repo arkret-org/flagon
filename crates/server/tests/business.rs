@@ -7,7 +7,6 @@ use arkret_models_identity::ResolutionCommitment;
 use arkret_wire::{Did, DidCoreId};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use chrono::Utc;
 use diesel_async::RunQueryDsl;
 use hmac::{Hmac, KeyInit, Mac};
 use salvo::http::StatusCode;
@@ -583,7 +582,11 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
     production.development_mode = false;
     let production = AppState::new(production, db.clone())?;
     let service = server::service(production.clone());
-    let token = signed_token("key-a", &[1, 2, 3, 4], Utc::now().timestamp());
+    let token = signed_token(
+        "key-a",
+        &[1, 2, 3, 4],
+        arkret_canonical::Timestamp::now().as_second(),
+    );
     let credential = server::middleware::verify_admin_credential(
         &TestClient::get("https://local/")
             .bearer_auth(&token)
@@ -610,9 +613,20 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         "hmac:".into(),
         "hmac:key-a:bad:AA".into(),
         "hmac:key-a:0:AA".into(),
-        format!("hmac:key-a:{}:***", Utc::now().timestamp()),
-        signed_token("missing", &[1, 2, 3, 4], Utc::now().timestamp()),
-        signed_token("key-a", &[9], Utc::now().timestamp()),
+        format!(
+            "hmac:key-a:{}:***",
+            arkret_canonical::Timestamp::now().as_second()
+        ),
+        signed_token(
+            "missing",
+            &[1, 2, 3, 4],
+            arkret_canonical::Timestamp::now().as_second(),
+        ),
+        signed_token(
+            "key-a",
+            &[9],
+            arkret_canonical::Timestamp::now().as_second(),
+        ),
     ] {
         checked_json(
             TestClient::get("https://directory.test/_flagon/admin/audit")
@@ -866,7 +880,7 @@ async fn real_directory_and_operator_contracts() -> Result<()> {
     let schema = format!(
         "flagon_http_{}_{}",
         std::process::id(),
-        Utc::now().timestamp_micros()
+        arkret_canonical::Timestamp::now().as_microsecond()
     );
     sql(&admin, &format!("CREATE SCHEMA {schema}")).await?;
     let mut url = url::Url::parse(&base)?;
@@ -895,11 +909,14 @@ async fn real_directory_and_operator_contracts() -> Result<()> {
 }
 
 fn confirmation(index: u8, name: &str) -> Value {
-    let now =
-        chrono::DateTime::<Utc>::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
+    let now = arkret_canonical::Timestamp::from_millisecond(
+        arkret_canonical::Timestamp::now().as_millisecond(),
+    )
+    .ok()
+    .unwrap();
     json!({"realm_id":realm(index),"public_metadata":{"display_name":name,"summary":"Non-authoritative public hint"},"discoverability":"public",
-        "confirmed_at":(now-chrono::Duration::seconds(2)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),
-        "expires_at":(now+chrono::Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis,true),"reason":"operator checked current public state"})
+        "confirmed_at":(now-jiff::SignedDuration::from_secs(2)).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        "expires_at":(now+jiff::SignedDuration::from_hours(1)).utc_datetime().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),"reason":"operator checked current public state"})
 }
 
 fn index_cli(url: &str, args: &[&str]) -> Result<std::process::Output> {
@@ -915,7 +932,7 @@ fn load_cli(url: &str, input: &Value, confirm: bool) -> Result<std::process::Out
     let path = std::env::temp_dir().join(format!(
         "flagon-confirm-{}-{}.json",
         std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
+        arkret_canonical::Timestamp::now().as_nanosecond()
     ));
     std::fs::write(&path, serde_json::to_vec(input)?)?;
     let args = if confirm {
@@ -1013,8 +1030,10 @@ async fn private_index_maintenance(
     );
     let mut updated = first.clone();
     updated["confirmed_at"] = json!(
-        (entry.indexed_at - chrono::Duration::seconds(1))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        (entry.indexed_at - jiff::SignedDuration::from_secs(1))
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
     );
     updated["public_metadata"]["display_name"] = json!("Manual public updated");
     cli_json(load_cli(url, &updated, true)?)?;
@@ -1062,14 +1081,18 @@ async fn private_index_maintenance(
     );
     let mut prior = confirmation(23, "Superseded");
     prior["confirmed_at"] = json!(
-        (Utc::now() - chrono::Duration::minutes(10))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        (arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(10))
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
     );
     cli_json(load_cli(url, &prior, true)?)?;
     let mut short = confirmation(23, "Manual expiring");
     short["expires_at"] = json!(
-        (Utc::now() + chrono::Duration::seconds(5))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5))
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
     );
     cli_json(load_cli(url, &short, true)?)?;
     checked_json(resolve(&service, &realm(23)).await, StatusCode::OK).await?;
@@ -1090,8 +1113,12 @@ async fn private_index_maintenance(
         !load_cli(url, &updated, true)?.status.success(),
         "late pre-removal input cannot resurrect the row"
     );
-    updated["confirmed_at"] =
-        json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    updated["confirmed_at"] = json!(
+        arkret_canonical::Timestamp::now()
+            .utc_datetime()
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    );
     cli_json(load_cli(url, &updated, true)?)?;
     checked_json(resolve(&service, &realm(20)).await, StatusCode::OK).await?;
     cli_json(index_cli(
@@ -1163,7 +1190,7 @@ async fn private_index_maintenance(
     let older: server::index_maintenance::PublicIndexConfirmation =
         serde_json::from_value(confirmation(26, "Manual concurrent older"))?;
     let mut newer = older.clone();
-    newer.confirmed_at += chrono::Duration::milliseconds(1);
+    newer.confirmed_at += jiff::SignedDuration::from_millis(1);
     newer.public_metadata.display_name = "Manual concurrent newer".into();
     let (old_result, new_result) = tokio::join!(
         server::index_maintenance::execute(

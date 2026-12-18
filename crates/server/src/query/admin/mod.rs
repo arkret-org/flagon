@@ -2,8 +2,8 @@
 
 mod audit;
 
+use arkret_canonical::Timestamp;
 pub use audit::{audit_chain_verify, audit_feed};
-use chrono::{DateTime, Utc};
 use salvo::prelude::*;
 
 use crate::error::ApiErrorCode;
@@ -14,8 +14,8 @@ async fn require_admin(req: &Request, state: &AppState) -> Result<(), ApiErrorCo
     verify_admin_credential(req, state).await.map(|_| ())
 }
 
-fn parse_since(raw: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|dt| dt.with_timezone(&Utc))
+fn parse_since(raw: &str) -> Result<Timestamp, String> {
+    raw.parse::<arkret_canonical::Timestamp>()
+        .map(|dt| dt)
         .map_err(|error| format!("since must be RFC3339: {error}"))
 }

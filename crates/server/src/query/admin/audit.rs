@@ -1,6 +1,6 @@
 //! Audit feed and audit-chain verification endpoints.
 
-use chrono::{DateTime, Utc};
+use arkret_canonical::Timestamp;
 use diesel::prelude::*;
 use flagon_contracts::{AuditEnvelope, AuditEvent};
 use horme::RunQueryDsl;
@@ -28,17 +28,17 @@ struct AuditQuery {
 }
 
 enum Direction {
-    History(Option<(DateTime<Utc>, i64)>),
-    Newer(DateTime<Utc>, i64),
+    History(Option<(Timestamp, i64)>),
+    Newer(Timestamp, i64),
 }
 
-fn cursor(raw: &str) -> Result<(DateTime<Utc>, i64), String> {
+fn cursor(raw: &str) -> Result<(Timestamp, i64), String> {
     let invalid = || "expected audit cursor <microseconds>:<audit_id>".to_owned();
     let (time, id) = raw.split_once(':').ok_or_else(invalid)?;
     let time = time
         .parse()
         .ok()
-        .and_then(DateTime::<Utc>::from_timestamp_micros)
+        .and_then(|value| arkret_canonical::Timestamp::from_microsecond(value).ok())
         .ok_or_else(invalid)?;
     let id = id
         .parse()
@@ -69,7 +69,7 @@ impl AuditQuery {
 #[derive(Debug, Queryable)]
 struct AuditDbRow {
     audit_id: i64,
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
     kind: AuditEventKind,
     resource_kind: Option<DirectoryResourceKindDb>,
     resource_id: Option<String>,
@@ -127,9 +127,8 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(mut rows) => {
             let has_more = rows.len() > limit as usize;
             rows.truncate(limit as usize);
-            let position = |row: &AuditDbRow| {
-                format!("{}:{}", row.occurred_at.timestamp_micros(), row.audit_id)
-            };
+            let position =
+                |row: &AuditDbRow| format!("{}:{}", row.occurred_at.as_microsecond(), row.audit_id);
             let next_before = if has_more && matches!(direction, Direction::History(_)) {
                 rows.last().map(position)
             } else {
@@ -245,7 +244,7 @@ impl TryFrom<AuditDbRow> for AuditEvent {
     fn try_from(row: AuditDbRow) -> Result<Self, Self::Error> {
         Ok(Self {
             audit_id: row.audit_id,
-            occurred_at: row.occurred_at.to_rfc3339(),
+            occurred_at: row.occurred_at.format_rfc3339(false),
             kind: row.kind.as_pg().to_owned(),
             resource_kind: row
                 .resource_kind

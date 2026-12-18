@@ -16,9 +16,9 @@
 //! key id (when applicable) so the chained-audit writer can attribute
 //! every admin write to a specific credential.
 
+use arkret_canonical::Timestamp;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use hmac::{Hmac, KeyInit, Mac};
 use horme::{OptionalExtension, RunQueryDsl};
@@ -144,12 +144,13 @@ async fn verify_rotating_hmac(
         .filter(|value| !value.is_empty() && value.len() <= 256)
         .ok_or(ApiErrorCode::Unauthenticated)?;
 
-    let signed_at = DateTime::<Utc>::from_timestamp(ts, 0).ok_or(ApiErrorCode::Unauthenticated)?;
-    let window = chrono::Duration::from_std(state.config().admin_token_rotation_window)
+    let signed_at =
+        arkret_canonical::Timestamp::from_parts(ts, 0).ok_or(ApiErrorCode::Unauthenticated)?;
+    let window = jiff::SignedDuration::try_from(state.config().admin_token_rotation_window)
         .map_err(|_| ApiErrorCode::InternalError)?;
-    let now = Utc::now();
-    let drift = (now - signed_at).num_seconds().abs();
-    if drift > window.num_seconds() {
+    let now = arkret_canonical::Timestamp::now();
+    let drift = (now - signed_at).as_secs().abs();
+    if drift > window.as_secs() {
         return Err(ApiErrorCode::Unauthenticated);
     }
 
@@ -174,10 +175,10 @@ async fn verify_rotating_hmac(
 async fn lookup_admin_secret(state: &AppState, key_id: &str) -> Result<Vec<u8>, ApiErrorCode> {
     use crate::schema::admin_tokens::dsl as t;
 
-    type AdminTokenRow = (Vec<u8>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+    type AdminTokenRow = (Vec<u8>, Option<Timestamp>, Option<Timestamp>);
 
     let mut conn = state.db().queries();
-    let now = Utc::now();
+    let now = arkret_canonical::Timestamp::now();
     let row: Option<AdminTokenRow> = t::admin_tokens
         .filter(t::key_id.eq(key_id))
         .select((t::secret, t::expires_at, t::revoked_at))

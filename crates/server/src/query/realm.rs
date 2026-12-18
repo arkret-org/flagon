@@ -1,13 +1,13 @@
 //! Public Realm metadata reads. Directory results are discovery hints, never
 //! membership, join, history, capability or current-authority evidence.
 
+use arkret_canonical::Timestamp;
 use arkret_models_discovery::{
     DirectoryRealmSearchResponseBody, DirectoryResolveRealmRequestBody,
     DirectorySearchRealmsRequestBody, PublicRealmDirectoryEntry, PublicRealmMetadata,
 };
 use arkret_server::CursorBindingContext;
 use arkret_wire::RealmId;
-use chrono::{DateTime, Utc};
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use horme::RunQueryDsl;
 use salvo::prelude::*;
@@ -33,9 +33,9 @@ mod public_row {
         #[diesel(sql_type = Jsonb)]
         pub(super) public_metadata: JsonValue,
         #[diesel(sql_type = Timestamptz)]
-        pub(super) indexed_at: DateTime<Utc>,
+        pub(super) indexed_at: Timestamp,
         #[diesel(sql_type = Timestamptz)]
-        pub(super) expires_at: DateTime<Utc>,
+        pub(super) expires_at: Timestamp,
     }
 }
 use public_row::PublicRealmRow;
@@ -319,12 +319,12 @@ mod tests {
     use schema_row::FreshSchemaShape;
 
     fn row(projection: JsonValue) -> PublicRealmRow {
-        let indexed_at = Utc::now();
+        let indexed_at = arkret_canonical::Timestamp::now();
         PublicRealmRow {
             realm_id: "ak:realm:AXXwKm5bWs7Plj3J5iRyqGeeNU99_oZCMnjtWom6sFeR".to_owned(),
             public_metadata: projection,
             indexed_at,
-            expires_at: indexed_at + chrono::Duration::hours(1),
+            expires_at: indexed_at + jiff::SignedDuration::from_hours(1),
         }
     }
 

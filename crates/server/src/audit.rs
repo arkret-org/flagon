@@ -10,8 +10,8 @@
 //! `directory_audit_block_update` makes that statically observable: the
 //! database itself refuses `UPDATE`s on this table.
 
+use arkret_canonical::Timestamp;
 use arkret_wire::DidCoreId;
-use chrono::{DateTime, Utc};
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, AsyncPgConnection};
 use flagon_contracts::{
@@ -75,7 +75,7 @@ crate::db_enum::impl_pg_enum!(AuditEventKind, crate::schema::sql_types::AuditEve
 #[derive(Debug, Insertable)]
 #[diesel(table_name = directory_audit)]
 struct NewAuditRow<'a> {
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
     kind: AuditEventKind,
     resource_kind: Option<DirectoryResourceKindDb>,
     resource_id: Option<&'a str>,
@@ -96,7 +96,7 @@ struct NewAuditRow<'a> {
 #[derive(Debug, Queryable)]
 struct AuditChainRow {
     audit_id: i64,
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
     kind: AuditEventKind,
     resource_kind: Option<DirectoryResourceKindDb>,
     resource_id: Option<String>,
@@ -201,8 +201,9 @@ pub(crate) async fn record_on_connection(
         .await
         .optional()?;
 
-    let now = Utc::now();
-    let occurred_at = DateTime::<Utc>::from_timestamp_micros(now.timestamp_micros())
+    let now = arkret_canonical::Timestamp::now();
+    let occurred_at = arkret_canonical::Timestamp::from_microsecond(now.as_microsecond())
+        .ok()
         .ok_or_else(|| anyhow::anyhow!("current audit timestamp is out of range"))?;
     let row_digest = compute_row_digest(
         occurred_at,
@@ -378,7 +379,7 @@ async fn verify_snapshot(
 /// the chain.
 #[allow(clippy::too_many_arguments)]
 fn compute_row_digest(
-    occurred_at: DateTime<Utc>,
+    occurred_at: Timestamp,
     kind: AuditEventKind,
     resource_kind: Option<DirectoryResourceKindDb>,
     resource_id: Option<&str>,
@@ -388,7 +389,7 @@ fn compute_row_digest(
     prev_digest: Option<&[u8]>,
 ) -> anyhow::Result<Vec<u8>> {
     let canonical = json!({
-        "occurred_at": occurred_at.to_rfc3339(),
+        "occurred_at": occurred_at.format_rfc3339(false),
         "kind": kind.as_pg(),
         "resource_kind": resource_kind.map(DirectoryResourceKindDb::as_pg),
         "resource_id": resource_id,

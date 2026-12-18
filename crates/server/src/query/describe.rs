@@ -355,7 +355,7 @@ mod tests {
                 artifact_ref: "file:///tmp/verified-profiles.json".to_owned(),
                 verifier_id: DidCoreId::new("ak:did_core:web:cotest.example").unwrap(),
                 signature: "eddsa-jcs-b64url:test-signature".to_owned(),
-                verified_at: chrono::Utc::now(),
+                verified_at: arkret_canonical::Timestamp::now(),
                 expires_at: None,
                 extra: Default::default(),
             }],
