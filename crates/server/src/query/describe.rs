@@ -464,7 +464,7 @@ mod tests {
 
     /// Private contact discovery has no current Directory operation.
     #[test]
-    fn describe_omits_pcd_without_an_activated_runtime() {
+    fn describe_omits_retired_pcd() {
         let value = build_describe_response_value(&cfg(false)).expect("describe builds");
         let supported = value["supported_profiles"].as_array().unwrap();
         assert!(

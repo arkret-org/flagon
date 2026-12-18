@@ -20,13 +20,14 @@ protocol and remain unknown to this service.
 
 - `GET /_arkret/describe` and `GET /_arkret/find/directory/describe`:
   service description and its exact supported profile and operation bundles.
-- `POST /_arkret/find/directory/search-realms` and `resolve-realm`:
+- `POST /_arkret/find/directory/realms/search` and `POST /_arkret/find/directory/realms/resolve`:
   public Realm metadata reads. With a fresh database they return no results.
 - `GET /_flagon/admin/audit` and `audit/verify`: authenticated, read-only
-  operator audit feed and digest-chain verification. History is newest first.
+  operator audit feed and digest-chain verification. History follows descending audit IDs, independently of wall-clock changes.
   Pass `next_before` as `before` to page backward. Keep the initial `next_after`
   and pass it as `after` for ascending updates, advancing only after consuming
-  a page. `since` starts an ascending read after an RFC3339 timestamp. Choose
+  a page. `since` starts an ascending read after an RFC3339 timestamp. The returned
+  opaque cursor retains that time filter across subsequent pages. Choose
   one selector per request. `has_more` indicates another page in that direction.
   The verifier reads 128 rows at a time in one repeatable-read snapshot.
 - `GET /health`, `/readyz`, and the separate metrics listener `/metrics`.

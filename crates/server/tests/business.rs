@@ -310,6 +310,11 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
         newer = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
     }
     assert!(ids(&newer).is_empty());
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:01+00','expiry_purged',decode('00','hex')),('2025-12-01','expiry_purged',decode('00','hex'))").await?;
+    let filtered = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
+    assert_eq!(ids(&filtered), [7]);
+    let rollback = page("after", fresh["next_after"].as_str().unwrap(), 2).await?;
+    assert_eq!(ids(&rollback), [7, 8]);
     for query in ["before=bad", "after=0:0", "before=0:1&after=0:1"] {
         checked_json(
             TestClient::get(format!(
@@ -1134,7 +1139,11 @@ async fn private_index_maintenance(
         url,
         &["purge-expired", "--reason", "expired local entries"],
     )?)?;
-    assert!(purged["removed"].as_u64().unwrap() >= 2);
+    assert!(purged["fenced"].as_u64().unwrap() >= 1);
+    assert!(purged["fenced"].as_u64().unwrap() + purged["deleted"].as_u64().unwrap() >= 2);
+    let repeated = cli_json(index_cli(url, &["purge-expired", "--reason", "repeat purge"])?)?;
+    assert_eq!(repeated["fenced"], 0);
+    assert_eq!(repeated["deleted"], 0);
     assert!(!load_cli(url, &prior, true)?.status.success());
     assert_eq!(
         not_found_body(resolve(&service, &realm(23)).await).await?,
@@ -1144,10 +1153,12 @@ async fn private_index_maintenance(
     cli_json(load_cli(url, &fresh, true)?)?;
     checked_json(resolve(&service, &realm(23)).await, StatusCode::OK).await?;
     sql(db,&format!("INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at) VALUES('{}','{{}}',now()-interval '26 hours',now()-interval '25 hours',now()-interval '26 hours')",realm(28))).await?;
-    cli_json(index_cli(
+    let elapsed = cli_json(index_cli(
         url,
         &["purge-expired", "--reason", "elapsed fence"],
     )?)?;
+    assert_eq!(elapsed["deleted"], 1);
+    assert_eq!(elapsed["fenced"], 0);
     assert_eq!(index_count(db, &realm(28)).await?, 0);
     assert_eq!(
         index_count(db, &realm(24)).await?,

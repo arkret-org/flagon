@@ -24,6 +24,8 @@ struct AuditState {
     base_url: Cage<String>,
     token: Cage<String>,
     rows: Cage<Vec<AuditEvent>>,
+    before: Cage<Option<String>>,
+    after: Cage<Option<String>>,
     loading: Cage<bool>,
     status: Cage<String>,
     error: Cage<String>,
@@ -40,6 +42,8 @@ pub fn app(scope: &Scope) -> impl Widget + use<> {
         base_url: scope.cage("http://localhost:7781".to_owned()),
         token: scope.cage(String::new()),
         rows: scope.cage(Vec::new()),
+        before: scope.cage(None),
+        after: scope.cage(None),
         loading: scope.cage(false),
         status: scope.cage("Idle".to_owned()),
         error: scope.cage(String::new()),
@@ -54,6 +58,8 @@ pub fn app(scope: &Scope) -> impl Widget + use<> {
         let _ = (state.base_url.get(), state.token.get());
         state.generation.revise(|n| *n = n.wrapping_add(1));
         state.rows.revise(Vec::clear);
+        state.before.revise(|v| *v = None);
+        state.after.revise(|v| *v = None);
         state.query_snapshot.revise(|value| *value = None);
         state.verification.revise(|v| *v = None);
         state.loading.revise(|v| *v = false);
@@ -189,6 +195,12 @@ fn audit_panel(scope: &Scope, state: AuditState) -> impl Widget + use<> {
             state.error.get()
         }
     });
+    let older_scope = scope.downgrade();
+    let newer_scope = scope.downgrade();
+    let can_page =
+        move || !state.loading.get() && state.query_snapshot.get() == Some(query_label(state));
+    let older = scope.bond(move || can_page() && state.before.get().is_some());
+    let newer = scope.bond(move || can_page() && state.after.get().is_some());
     let load_scope = scope.downgrade();
     let verify_scope = scope.downgrade();
     view().class("panel").fill((
@@ -211,7 +223,7 @@ fn audit_panel(scope: &Scope, state: AuditState) -> impl Widget + use<> {
                     .enabled(can_load)
                     .on_press(move || {
                         if let Some(scope) = load_scope.upgrade() {
-                            load(&scope, state)
+                            load(&scope, state, None)
                         }
                     }),
                 sapid::button()
@@ -256,32 +268,66 @@ fn audit_panel(scope: &Scope, state: AuditState) -> impl Widget + use<> {
             Some(outcome) => verification_box(outcome),
             None => Box::new(group()),
         }),
+        view().class("limit-presets").fill((
+            sapid::button().unstyled().class("button").label("Older events").enabled(older).on_press(move || {
+                if let Some(scope) = older_scope.upgrade() { load(&scope, state, Some("before")); }
+            }),
+            sapid::button().unstyled().class("button").label("Check newer").enabled(newer).on_press(move || {
+                if let Some(scope) = newer_scope.upgrade() { load(&scope, state, Some("after")); }
+            }),
+        )),
         reactive(state.rows, audit_table),
         reactive(state.query_snapshot, move |snapshot| Box::new(text().class("query-context muted").content(snapshot.unwrap_or_else(|| "No audit query has completed. Choose a connection, then load the log.".to_owned())))),
     ))
 }
 
-fn load(scope: &Scope, state: AuditState) {
+fn query_label(state: AuditState) -> String {
+    format!(
+        "Results from {} · since {} · limit {}",
+        state.base_url.get(),
+        if state.since.get().trim().is_empty() {
+            "all available times".to_owned()
+        } else {
+            state.since.get()
+        },
+        state.limit.get()
+    )
+}
+
+fn combine(rows: &mut Vec<AuditEvent>, events: Vec<AuditEvent>) {
+    rows.extend(events);
+    rows.sort_by_key(|row| std::cmp::Reverse(row.audit_id));
+    rows.dedup_by_key(|row| row.audit_id);
+}
+
+fn load(scope: &Scope, state: AuditState, direction: Option<&'static str>) {
     if state.loading.get_untracked() {
         return;
     }
-    let parameters = match audit_query(&state.since.get_untracked(), &state.limit.get_untracked()) {
-        Ok(value) => value,
-        Err(message) => {
-            state.error.revise(|value| *value = message);
+    let mut parameters =
+        match audit_query(&state.since.get_untracked(), &state.limit.get_untracked()) {
+            Ok(value) => value,
+            Err(message) => {
+                state.error.revise(|value| *value = message);
+                return;
+            }
+        };
+    let query = query_label(state);
+    if let Some(key) = direction {
+        if state.query_snapshot.get_untracked().as_ref() != Some(&query) {
             return;
         }
-    };
-    let query = format!(
-        "Results from {} · since {} · limit {}",
-        state.base_url.get_untracked(),
-        if state.since.get_untracked().trim().is_empty() {
-            "all available times".to_owned()
+        let cursor = if key == "before" {
+            state.before
         } else {
-            state.since.get_untracked()
-        },
-        state.limit.get_untracked()
-    );
+            state.after
+        };
+        let Some(cursor) = cursor.get_untracked() else {
+            return;
+        };
+        parameters.retain(|(name, _)| *name != "since");
+        parameters.push((key, cursor));
+    }
     let base = Rc::from(state.base_url.get_untracked());
     let token = Rc::from(state.token.get_untracked());
     let serial = begin(state, "Loading audit feed");
@@ -292,14 +338,36 @@ fn load(scope: &Scope, state: AuditState) {
         }
         match result {
             Ok(payload) => {
-                state.status.revise(|value| {
-                    *value = if payload.events.is_empty() {
-                        "No audit events match this query.".to_owned()
-                    } else {
-                        format!("{} audit events", payload.events.len())
+                if query_label(state) != query {
+                    state.loading.revise(|v| *v = false);
+                    state
+                        .status
+                        .revise(|v| *v = "Query changed. Reload to continue.".into());
+                    return;
+                }
+                state.rows.revise(|rows| {
+                    if direction.is_none() {
+                        rows.clear();
                     }
+                    combine(rows, payload.events);
                 });
-                state.rows.revise(|value| *value = payload.events);
+                if direction != Some("after") {
+                    state.before.revise(|v| *v = payload.next_before);
+                }
+                if direction != Some("before") {
+                    state.after.revise(|v| *v = payload.next_after);
+                }
+                state.status.revise(|value| {
+                    *value = format!(
+                        "{} audit events loaded{}",
+                        state.rows.with(Vec::len),
+                        if payload.has_more || state.before.get_untracked().is_some() {
+                            " · more available"
+                        } else {
+                            ""
+                        }
+                    );
+                });
                 state.query_snapshot.revise(|value| *value = Some(query));
                 state.connection_open.revise(|value| *value = false);
             }
@@ -584,7 +652,21 @@ fn verification_box(snapshot: VerificationSnapshot) -> View {
 
 #[cfg(test)]
 mod query_tests {
-    use super::audit_query;
+    use super::{AuditEvent, audit_query, combine};
+    #[test]
+    fn pages_merge_in_id_order_even_at_identical_times() {
+        let event = |audit_id| AuditEvent {
+            audit_id,
+            ..Default::default()
+        };
+        let mut rows = (2..=501).map(event).collect();
+        combine(&mut rows, vec![event(1), event(2)]);
+        combine(&mut rows, vec![event(502)]);
+        assert_eq!(
+            rows.iter().map(|row| row.audit_id).collect::<Vec<_>>(),
+            (1..=502).rev().collect::<Vec<_>>()
+        );
+    }
     #[test]
     fn query_accepts_endpoint_bounds_and_preserves_explicit_timezone() {
         assert!(audit_query("", "1").is_ok());

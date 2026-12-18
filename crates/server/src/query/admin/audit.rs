@@ -27,25 +27,17 @@ struct AuditQuery {
     limit: Option<i64>,
 }
 
+#[derive(Debug, PartialEq)]
 enum Direction {
-    History(Option<(Timestamp, i64)>),
-    Newer(Timestamp, i64),
+    History(Option<i64>),
+    Newer(Option<Timestamp>, i64),
 }
 
-fn cursor(raw: &str) -> Result<(Timestamp, i64), String> {
-    let invalid = || "expected audit cursor <microseconds>:<audit_id>".to_owned();
-    let (time, id) = raw.split_once(':').ok_or_else(invalid)?;
-    let time = time
-        .parse()
+fn cursor(raw: &str) -> Result<i64, String> {
+    raw.parse::<i64>()
         .ok()
-        .and_then(|value| arkret_canonical::Timestamp::from_microsecond(value).ok())
-        .ok_or_else(invalid)?;
-    let id = id
-        .parse()
-        .ok()
-        .filter(|id: &i64| *id > 0)
-        .ok_or_else(invalid)?;
-    Ok((time, id))
+        .filter(|id| *id > 0)
+        .ok_or_else(|| "expected a positive audit ID".to_owned())
 }
 
 impl AuditQuery {
@@ -57,10 +49,13 @@ impl AuditQuery {
         ) {
             (before, None, None) => Ok(Direction::History(before.map(cursor).transpose()?)),
             (None, Some(after), None) => {
-                let (at, id) = cursor(after)?;
-                Ok(Direction::Newer(at, id))
+                let (id, since) = match after.split_once('@') {
+                    Some((id, lower)) => (id, Some(parse_since(lower)?)),
+                    None => (after, None),
+                };
+                Ok(Direction::Newer(since, cursor(id)?))
             }
-            (None, None, Some(since)) => Ok(Direction::Newer(parse_since(since)?, i64::MAX)),
+            (None, None, Some(since)) => Ok(Direction::Newer(Some(parse_since(since)?), 0)),
             _ => Err("specify only one of before, after and since".into()),
         }
     }
@@ -127,8 +122,14 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
         Ok(mut rows) => {
             let has_more = rows.len() > limit as usize;
             rows.truncate(limit as usize);
-            let position =
-                |row: &AuditDbRow| format!("{}:{}", row.occurred_at.as_microsecond(), row.audit_id);
+            let position = |row: &AuditDbRow| match direction {
+                Direction::Newer(Some(lower), _) => format!(
+                    "{}@{}",
+                    row.audit_id,
+                    lower.format_rfc3339(true)
+                ),
+                _ => row.audit_id.to_string(),
+            };
             let next_before = if has_more && matches!(direction, Direction::History(_)) {
                 rows.last().map(position)
             } else {
@@ -201,23 +202,16 @@ async fn load_audit_rows(
     let mut query = a::directory_audit.into_boxed();
     match *direction {
         Direction::History(before) => {
-            if let Some((at, id)) = before {
-                query = query.filter(
-                    a::occurred_at
-                        .lt(at)
-                        .or(a::occurred_at.eq(at).and(a::audit_id.lt(id))),
-                );
+            if let Some(id) = before {
+                query = query.filter(a::audit_id.lt(id));
             }
-            query = query.order((a::occurred_at.desc(), a::audit_id.desc()));
+            query = query.order(a::audit_id.desc());
         }
-        Direction::Newer(at, id) => {
-            query = query
-                .filter(
-                    a::occurred_at
-                        .gt(at)
-                        .or(a::occurred_at.eq(at).and(a::audit_id.gt(id))),
-                )
-                .order((a::occurred_at.asc(), a::audit_id.asc()));
+        Direction::Newer(since, id) => {
+            if let Some(lower) = since {
+                query = query.filter(a::occurred_at.gt(lower));
+            }
+            query = query.filter(a::audit_id.gt(id)).order(a::audit_id.asc());
         }
     }
     let rows = query
@@ -263,5 +257,21 @@ impl TryFrom<AuditDbRow> for AuditEvent {
             authentication_method: row.authentication_method,
             detail: row.detail,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn after_retains_lower_bound_and_disallows_timestamp_id_pairs() {
+        let after = |value: &str| AuditQuery { after: Some(value.into()), ..Default::default() }.direction();
+        assert_eq!(after("41").unwrap(), Direction::Newer(None, 41));
+        let lower = parse_since("2026-01-01T00:00:00Z").unwrap();
+        assert_eq!(after("42@2026-01-01T00:00:00Z").unwrap(), Direction::Newer(Some(lower), 42));
+        for invalid in ["1:5", "-1", "0", "42@bad"] {
+            assert!(after(invalid).is_err());
+        }
     }
 }
