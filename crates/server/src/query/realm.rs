@@ -193,7 +193,27 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
             has_more,
             next_cursor,
         })),
-        Err(error) => ApiErrorCode::InternalError.render(res, format!("realm cursor: {error}")),
+        Err(arkret_server::cursor_authority::CursorMintError::CapacityExhausted {
+            retry_after_ms,
+        }) => {
+            let seconds = retry_after_ms.div_ceil(1000);
+            if let Ok(header) = seconds.to_string().parse() {
+                res.headers_mut()
+                    .insert(salvo::http::header::RETRY_AFTER, header);
+            }
+            crate::error::render_problem(
+                res,
+                salvo::http::StatusCode::SERVICE_UNAVAILABLE,
+                arkret_wire::Problem::from_code(
+                    arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE,
+                    "cursor capacity exhausted",
+                )
+                .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+            );
+        }
+        Err(arkret_server::cursor_authority::CursorMintError::Invalid(error)) => {
+            super::render_cursor_error(res, error)
+        }
     };
 }
 

@@ -113,7 +113,6 @@ version = "0.3.0"
 dependencies = [
  "arkret-canonical",
  "base64 0.23.1",
- "diesel",
  "getrandom 0.4.3",
  "salvo-oapi",
  "serde",
@@ -188,7 +187,6 @@ dependencies = [
  "arkret-canonical",
  "arkret-signatures",
  "arkret-wire",
- "jiff",
  "serde",
  "serde_json",
 ]
@@ -237,6 +235,7 @@ dependencies = [
  "url",
  "uuid",
  "web-time",
+ "zeroize",
 ]
 
 [[package]]
@@ -2431,7 +2430,6 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "arkret-canonical",
- "arkret-identifiers",
  "arkret-models-discovery",
  "arkret-models-identity",
  "arkret-server",
@@ -3297,6 +3295,7 @@ version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

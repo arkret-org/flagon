@@ -18,8 +18,8 @@ name = "flagon-index"
 path = "src/bin/flagon-index.rs"
 
 [package.metadata.cargo-machete]
-# Identifier SQL traits and bundled libpq are enabled through features only.
-ignored = ["arkret-identifiers", "pq-sys"]
+# Bundled libpq is enabled through features only.
+ignored = ["pq-sys"]
 
 [features]
 default = []
@@ -29,7 +29,6 @@ openapi = ["salvo/oapi", "arkret-models-discovery/openapi", "dep:serde_norway"]
 pq-sys.workspace = true
 horme.workspace = true
 arkret-canonical = { workspace = true, features = ["postgres"] }
-arkret-identifiers = { workspace = true, features = ["diesel"] }
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
 arkret-server.workspace = true
