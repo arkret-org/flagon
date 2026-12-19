@@ -799,6 +799,15 @@ async fn query_limits(db: &Db, state: &AppState) -> Result<()> {
             &trusted
         ));
     }
+    let mut forwarded = TestClient::get("https://local/")
+        .add_header("X-Forwarded-For", "198.51.100.3, 10.0.0.1", true)
+        .build();
+    *forwarded.remote_addr_mut() = "127.0.0.1:8000".parse::<std::net::SocketAddr>()?.into();
+    assert!(!server::query::rate_limit::enforce_query_rate_limit(
+        &forwarded,
+        &mut Response::new(),
+        &trusted
+    ));
     let untrusted = AppState::new(trusted_config, db.clone())?;
     for (index, forwarded) in ["198.51.100.3", "198.51.100.4"].into_iter().enumerate() {
         let mut request = TestClient::get("https://local/")

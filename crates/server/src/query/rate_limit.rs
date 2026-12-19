@@ -9,7 +9,7 @@
 //! conformance harness.
 //!
 //! P5 — IP resolution honours `FLAGON_TRUSTED_PROXY`: when the direct
-//! `remote_addr()` is in the trusted-proxy allowlist we use the leading
+//! `remote_addr()` is in the trusted-proxy allowlist we use the first untrusted upstream
 //! `X-Forwarded-For` value; otherwise we ignore the header so a
 //! spoofed value cannot poison the per-IP bucket.
 use std::net::IpAddr;
@@ -71,35 +71,29 @@ pub fn enforce_search_needle_rate_limit(
     check(state, res, key, max)
 }
 
-/// Resolve the client IP for rate-limit bucketing. Trusts the leading
-/// `X-Forwarded-For` value only when the direct `remote_addr` is in the
-/// `FLAGON_TRUSTED_PROXY` allowlist.
+/// Walk backwards from the authenticated network peer. Only a trusted
+/// proxy can vouch for the address immediately to its left.
 pub(crate) fn resolve_client_ip(req: &Request, state: &AppState) -> String {
-    let direct_ip = req.remote_addr().ip();
-    let remote = direct_ip
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|| req.remote_addr().to_string());
-    let trusted = state.config().trusted_proxy.as_deref().unwrap_or(&[]);
-    if trusted.is_empty() {
-        return remote;
-    }
-    let Some(direct_ip) = direct_ip else {
-        return remote;
+    let Some(mut peer) = req.remote_addr().ip() else {
+        return req.remote_addr().to_string();
     };
-    if !trusted.contains(&direct_ip) {
-        return remote;
+    let trusted = state.config().trusted_proxy.as_deref().unwrap_or(&[]);
+    if trusted.contains(&peer) {
+        let chain: Vec<_> = req.headers().get_all("x-forwarded-for").iter().collect();
+        for header in chain.into_iter().rev() {
+            let Ok(value) = header.to_str() else { break };
+            for part in value.rsplit(',') {
+                let Ok(ip) = part.trim().parse::<IpAddr>() else {
+                    return peer.to_string();
+                };
+                peer = ip;
+                if !trusted.contains(&peer) {
+                    return peer.to_string();
+                }
+            }
+        }
     }
-    if let Some(forwarded) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim())
-        .and_then(|value| value.parse::<IpAddr>().ok())
-    {
-        return forwarded.to_string();
-    }
-    remote
+    peer.to_string()
 }
 
 fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
