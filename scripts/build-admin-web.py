@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tomllib
-from ui_dependencies import cargo_metadata, sapid_stylesheet, ui_provenance
+from ui_dependencies import cargo_metadata, ui_provenance
 
 ROOT = Path(__file__).resolve().parents[1]
 
