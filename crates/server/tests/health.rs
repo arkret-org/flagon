@@ -119,15 +119,11 @@ fn hardening_status_shape_matches_cross_service_contract() {
     assert!(config.development_mode);
     assert!(config.admin_token.is_none());
 
-    // Now flip to production posture and ensure the config-level
-    // signals required by `hardening_status` are present. P5 — CSRF is
-    // now required in production mode, so we must also set
-    // FLAGON_ADMIN_CSRF_TOKEN.
+    // Check production hardening signals.
     unsafe {
         env::set_var("FLAGON_DEVELOPMENT_MODE", "false");
         // Static admin bearer is development-only; production ignores it.
         env::set_var("FLAGON_ADMIN_TOKEN", "prod-admin-token-32bytes-or-more");
-        env::set_var("FLAGON_ADMIN_CSRF_TOKEN", "prod-csrf-token-32bytes-or-more");
         env::set_var("FLAGON_CORS_ALLOW_ORIGIN", "https://app.example.com");
     }
     let prod_config = server::AppConfig::from_env().expect("prod config builds");

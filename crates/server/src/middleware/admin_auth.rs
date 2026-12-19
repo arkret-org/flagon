@@ -200,38 +200,7 @@ async fn lookup_admin_secret(state: &AppState, key_id: &str) -> Result<Vec<u8>, 
     Ok(secret)
 }
 
-/// C.10.10 — enforce the configured CSRF token on state-changing
-/// admin requests. The request must carry an `X-CSRF-Token` header matching
-/// the configured value. Safe reads (GET / HEAD / OPTIONS) are exempt because
-/// they cannot mutate state; an unset token is only tolerated in development
-/// mode, since `AppConfig::from_env` refuses to boot production without one.
-pub fn require_admin_csrf(req: &Request, state: &AppState) -> Result<(), ApiErrorCode> {
-    let method = req.method();
-    if matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS") {
-        return Ok(());
-    }
-    let Some(expected) = state.config().admin_csrf_token.as_deref() else {
-        if state.config().development_mode {
-            return Ok(());
-        }
-        return Err(ApiErrorCode::Unauthenticated);
-    };
-    let supplied = req
-        .headers()
-        .get("X-CSRF-Token")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .unwrap_or_default();
-    if constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
-        Ok(())
-    } else {
-        Err(ApiErrorCode::Unauthenticated)
-    }
-}
-
-/// Router-level admin guard. Individual handlers still verify credentials so
-/// audit attribution remains local to the write path, but this hoop prevents a
-/// newly added admin route from silently shipping without auth.
+/// Authenticate the read-only audit routes.
 pub struct AdminAuthHoop;
 
 #[async_trait]
@@ -258,11 +227,6 @@ impl Handler for AdminAuthHoop {
 
         if let Err(error) = verify_admin_credential(req, &state).await {
             error.render(res, "admin bearer token required");
-            ctrl.skip_rest();
-            return;
-        }
-        if let Err(error) = require_admin_csrf(req, &state) {
-            error.render(res, "admin CSRF token required");
             ctrl.skip_rest();
         }
     }

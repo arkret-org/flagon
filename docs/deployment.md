@@ -16,8 +16,7 @@ existing production database from a reviewed backup and migration procedure.
 
 `/_flagon/admin/audit` and `audit/verify` require admin authentication.
 `FLAGON_ADMIN_TOKEN` is honored only when development mode is true. Production
-uses an active rotating HMAC credential from `admin_tokens` and requires
-`FLAGON_ADMIN_CSRF_TOKEN` at startup. Serve the API behind TLS and restrict
+uses an active rotating HMAC credential from `admin_tokens`. Serve the API behind TLS and restrict
 browser CORS to trusted origins.
 
 Validate the release before exposure:
@@ -25,7 +24,6 @@ Validate the release before exposure:
 ```bash
 cargo check --all-targets
 cargo test --workspace
-cargo test -p server --lib fresh_schema_has_only_empty_public_realm_index -- --include-ignored --nocapture
 ```
 
 The real-PostgreSQL test checks the exact fresh schema whitelist and that the

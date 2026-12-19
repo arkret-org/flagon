@@ -487,7 +487,6 @@ mod tests {
             trust_domain: "ak:trust_domain:local.test".into(),
             database_url: "postgres://localhost/flagon".into(),
             cors_allow_origin: None,
-            admin_csrf_token: None,
             admin_token: None,
             admin_token_rotation_window: std::time::Duration::from_secs(1800),
             development_mode: true,

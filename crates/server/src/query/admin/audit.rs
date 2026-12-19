@@ -123,11 +123,9 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
             let has_more = rows.len() > limit as usize;
             rows.truncate(limit as usize);
             let position = |row: &AuditDbRow| match direction {
-                Direction::Newer(Some(lower), _) => format!(
-                    "{}@{}",
-                    row.audit_id,
-                    lower.format_rfc3339(true)
-                ),
+                Direction::Newer(Some(lower), _) => {
+                    format!("{}@{}", row.audit_id, lower.format_rfc3339(true))
+                }
                 _ => row.audit_id.to_string(),
             };
             let next_before = if has_more && matches!(direction, Direction::History(_)) {
@@ -266,10 +264,19 @@ mod tests {
 
     #[test]
     fn after_retains_lower_bound_and_disallows_timestamp_id_pairs() {
-        let after = |value: &str| AuditQuery { after: Some(value.into()), ..Default::default() }.direction();
+        let after = |value: &str| {
+            AuditQuery {
+                after: Some(value.into()),
+                ..Default::default()
+            }
+            .direction()
+        };
         assert_eq!(after("41").unwrap(), Direction::Newer(None, 41));
         let lower = parse_since("2026-01-01T00:00:00Z").unwrap();
-        assert_eq!(after("42@2026-01-01T00:00:00Z").unwrap(), Direction::Newer(Some(lower), 42));
+        assert_eq!(
+            after("42@2026-01-01T00:00:00Z").unwrap(),
+            Direction::Newer(Some(lower), 42)
+        );
         for invalid in ["1:5", "-1", "0", "42@bad"] {
             assert!(after(invalid).is_err());
         }

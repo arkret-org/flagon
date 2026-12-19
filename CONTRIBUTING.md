@@ -25,12 +25,12 @@ state.
 
 Prerequisites:
 
-- Rust 1.98 or newer.
+- Rust 1.99 or newer.
 - PostgreSQL 14 or newer.
 - `diesel_cli` with Postgres support.
 - A sibling `../arkret-rust-sdk` checkout matching the version required by
   `Cargo.toml`.
-- Locked GitHub main Glory/Sapid dependencies, Python 3.11+, and a
+- Locked crates.io Glory/Sapid dependencies, Python 3.11+, and a
   wasm-bindgen CLI matching Cargo.lock for the admin SPA.
 
 Local service bootstrap:
@@ -61,7 +61,7 @@ python scripts/build-admin-web.py --release
 See [admin setup](crates/admin/README.md) for the static server, Windows D:
 build paths, and the browser checks.
 
-Use `FLAGON_ADMIN_TOKEN` as the bearer token in the console. The API base is
+In development mode, use `FLAGON_ADMIN_TOKEN` as the bearer token in the console. The API base is
 usually `http://localhost:7781` for local development.
 
 ## Validation
@@ -79,13 +79,7 @@ cargo deny check
 cargo audit --ignore RUSTSEC-2025-0111 --ignore RUSTSEC-2025-0134
 ```
 
-The fresh-schema Docker-backed test is `#[ignore]`, so the workspace test
-reports it as ignored. Run it explicitly; a missing Docker daemon fails the
-run instead of skipping it:
-
-```bash
-cargo test --locked -p server --lib fresh_schema_has_only_empty_public_realm_index -- --include-ignored --nocapture
-```
+Set `FLAGON_TEST_DATABASE_URL` to a dedicated PostgreSQL database before running the workspace tests.
 
 ## Documentation
 
@@ -107,7 +101,3 @@ flagon: describe the change
 
 Do not commit unrelated dirty files. In particular, do not include `Cargo.lock`
 unless the dependency graph changed as part of the task.
-
-The pinned Git Sapid TextField has no placeholder API. The audit query hint is
-an application CSS overlay on the same associated input, hidden whenever its
-value is nonempty; it does not receive pointer events.

@@ -234,7 +234,7 @@ jobs:
             --env FLAGON_SERVICE_DID=did:web:flagon.example \
             --env FLAGON_SERVICE_METHOD_HISTORY_HEAD=sha256:1111111111111111111111111111111111111111111111111111111111111111 \
             --env FLAGON_SERVICE_VERSION_ID=1-ci-version \
-            --env FLAGON_ADMIN_CSRF_TOKEN=ci-csrf-token flagon-server:ci
+            flagon-server:ci
           healthy=false
           for _ in $(seq 1 30); do
             if [ "$(docker inspect --format '{{.State.Health.Status}}' flagon-ci-server)" = healthy ]; then

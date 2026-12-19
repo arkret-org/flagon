@@ -4,4 +4,4 @@
 
 pub mod admin_auth;
 
-pub use admin_auth::{AdminAuthHoop, require_admin_csrf, verify_admin_credential};
+pub use admin_auth::{AdminAuthHoop, verify_admin_credential};

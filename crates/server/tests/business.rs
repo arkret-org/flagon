@@ -32,7 +32,6 @@ fn config(database_url: &str) -> AppConfig {
         trust_domain: "ak:trust_domain:local.test".into(),
         database_url: database_url.into(),
         cors_allow_origin: Some("https://admin.test".into()),
-        admin_csrf_token: Some("test-csrf-proof".into()),
         admin_token: Some("local-test-operator".into()),
         admin_token_rotation_window: Duration::from_secs(1800),
         development_mode: true,
@@ -163,25 +162,14 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         .await;
         checked_json(response, StatusCode::BAD_REQUEST).await?;
     }
-    sql(db, &format!("INSERT INTO directory_public_realm_entries (realm_id, public_metadata, indexed_at, expires_at) VALUES ('{}', '{{\"display_name\":\"Legacy\",\"source_refs\":[]}}', now(), now()+interval '1 day')", realm(6))).await?;
-    checked_json(resolve(&service, &realm(6)).await, StatusCode::NOT_FOUND).await?;
-    checked_json(search(&service, json!({})).await, StatusCode::OK).await?;
-    sql(
-        db,
-        &format!(
-            "DELETE FROM directory_public_realm_entries WHERE realm_id='{}'",
-            realm(6)
-        ),
-    )
-    .await?;
     Ok(())
 }
 
 async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
     let service = server::service(state.clone());
     for (index, name) in [
-        (7, "Café_100% 東京"),
-        (8, "CaféX1000 東京"),
+        (7, "Café_100% 科研社区"),
+        (8, "CaféX1000 科研社区"),
         (9, r"CAFé_100%! \ 频道"),
         (10, "Research!_group"),
         (11, "ΟΣ"),
@@ -201,7 +189,7 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
         ("_", vec![7, 9, 10]),
         ("!_", vec![10]),
         (r"\", vec![9]),
-        ("東京", vec![7, 8]),
+        ("科研社区", vec![7, 8]),
         ("频", vec![9]),
         ("ΟΣ", vec![11]),
         ("  CAFé_100%  ", vec![7, 9]),
@@ -285,7 +273,7 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
             .collect::<Vec<_>>()
     };
     sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
-    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) SELECT '2026-01-01'::timestamptz + least(i,3)*interval '1 second','expiry_purged',decode('00','hex') FROM generate_series(1,5) i").await?;
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) SELECT '2026-01-01'::timestamptz + least(i,3)*interval '1 second','expiry_purged',decode(repeat('00',32),'hex') FROM generate_series(1,5) i").await?;
     let first = checked_json(
         TestClient::get("https://directory.test/_flagon/admin/audit?limit=2")
             .bearer_auth("local-test-operator")
@@ -295,7 +283,7 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
     )
     .await?;
     assert_eq!(ids(&first), [5, 4]);
-    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:03+00','expiry_purged',decode('00','hex'))").await?;
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:03+00','expiry_purged',decode(repeat('00',32),'hex'))").await?;
     let second = page("before", first["next_before"].as_str().unwrap(), 2).await?;
     assert_eq!(ids(&second), [3, 2]);
     let end = page("before", second["next_before"].as_str().unwrap(), 2).await?;
@@ -310,7 +298,7 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
         newer = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
     }
     assert!(ids(&newer).is_empty());
-    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:01+00','expiry_purged',decode('00','hex')),('2025-12-01','expiry_purged',decode('00','hex'))").await?;
+    sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:01+00','expiry_purged',decode(repeat('00',32),'hex')),('2025-12-01','expiry_purged',decode(repeat('00',32),'hex'))").await?;
     let filtered = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
     assert_eq!(ids(&filtered), [7]);
     let rollback = page("after", fresh["next_after"].as_str().unwrap(), 2).await?;
@@ -350,7 +338,7 @@ async fn chain_batch_boundaries(db: &Db) -> Result<()> {
     assert!(valid.ok);
     assert_eq!(valid.checked_rows, 127);
     for bad in [128, 129] {
-        sql(db,"INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode('00','hex'),decode('01','hex'))").await?;
+        sql(db,"INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'))").await?;
         let broken = audit::verify_chain(db).await?;
         assert_eq!(broken.failure.unwrap().audit_id, bad);
         assert_eq!(broken.chain_rows, bad - 1);
@@ -509,7 +497,7 @@ async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
             .is_err()
     );
     // A forged append cannot be mistaken for a valid historical chain.
-    sql(db, "INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode('00','hex'),decode('01','hex'))").await?;
+    sql(db, "INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'))").await?;
     let broken = audit::verify_chain(db).await?;
     assert!(!broken.ok);
     assert_eq!(
@@ -553,13 +541,13 @@ async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
         }
     }
     sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
-    sql(db, "INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode('00','hex'),decode('01','hex'))").await?;
+    sql(db, "INSERT INTO directory_audit(kind,detail,prev_digest,audit_digest) VALUES('expiry_purged','{}',decode(repeat('00',32),'hex'),decode(repeat('01',32),'hex'))").await?;
     assert_eq!(
         audit::verify_chain(db).await?.failure.unwrap().reason,
         "first chained row has non-null prev_digest"
     );
     sql(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
-    sql(db, "INSERT INTO directory_audit(kind,detail,audit_digest) VALUES('expiry_purged','{}',decode('01','hex'))").await?;
+    sql(db, "INSERT INTO directory_audit(kind,detail,audit_digest) VALUES('expiry_purged','{}',decode(repeat('01',32),'hex'))").await?;
     assert_eq!(
         audit::verify_chain(db).await?.failure.unwrap().reason,
         "audit_digest does not match recomputed digest"
@@ -664,25 +652,6 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         )
         .await?;
     }
-    for method in [
-        salvo::http::Method::GET,
-        salvo::http::Method::HEAD,
-        salvo::http::Method::OPTIONS,
-    ] {
-        assert!(
-            server::middleware::require_admin_csrf(
-                &salvo::test::RequestBuilder::new("https://local/", method).build(),
-                &production
-            )
-            .is_ok()
-        );
-    }
-    let post = TestClient::post("https://local/").build();
-    assert!(server::middleware::require_admin_csrf(&post, &production).is_err());
-    let post = TestClient::post("https://local/")
-        .add_header("X-CSRF-Token", "test-csrf-proof", true)
-        .build();
-    assert!(server::middleware::require_admin_csrf(&post, &production).is_ok());
     let static_credential = server::middleware::verify_admin_credential(
         &TestClient::get("https://local/")
             .bearer_auth("local-test-operator")
@@ -1068,22 +1037,7 @@ async fn private_index_maintenance(
         rows_before,
         "invalid/stale inputs have no audit or index effect"
     );
-    sql(db,&format!("INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at) VALUES('{}','{{\"display_name\":\"Unconfirmed\"}}',now(),now()+interval '1 hour')",realm(22))).await?;
     let missing = not_found_body(resolve(&service, &realm(99)).await).await?;
-    assert_eq!(
-        not_found_body(resolve(&service, &realm(22)).await).await?,
-        missing
-    );
-    assert!(
-        checked_json(
-            search(&service, json!({"query":"Unconfirmed"})).await,
-            StatusCode::OK
-        )
-        .await?["realms"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
     let mut prior = confirmation(23, "Superseded");
     prior["confirmed_at"] = json!(
         (arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_mins(10))
@@ -1141,7 +1095,10 @@ async fn private_index_maintenance(
     )?)?;
     assert!(purged["fenced"].as_u64().unwrap() >= 1);
     assert!(purged["fenced"].as_u64().unwrap() + purged["deleted"].as_u64().unwrap() >= 2);
-    let repeated = cli_json(index_cli(url, &["purge-expired", "--reason", "repeat purge"])?)?;
+    let repeated = cli_json(index_cli(
+        url,
+        &["purge-expired", "--reason", "repeat purge"],
+    )?)?;
     assert_eq!(repeated["fenced"], 0);
     assert_eq!(repeated["deleted"], 0);
     assert!(!load_cli(url, &prior, true)?.status.success());
@@ -1152,7 +1109,7 @@ async fn private_index_maintenance(
     let fresh = confirmation(23, "Fresh");
     cli_json(load_cli(url, &fresh, true)?)?;
     checked_json(resolve(&service, &realm(23)).await, StatusCode::OK).await?;
-    sql(db,&format!("INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at) VALUES('{}','{{}}',now()-interval '26 hours',now()-interval '25 hours',now()-interval '26 hours')",realm(28))).await?;
+    sql(db,&format!("INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at) VALUES('{}','{{\"display_name\":\"Expired\"}}',now()-interval '26 hours',now()-interval '25 hours',now()-interval '26 hours')",realm(28))).await?;
     let elapsed = cli_json(index_cli(
         url,
         &["purge-expired", "--reason", "elapsed fence"],

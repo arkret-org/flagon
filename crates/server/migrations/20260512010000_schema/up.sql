@@ -13,18 +13,28 @@ CREATE TYPE audit_event_kind AS ENUM (
 
 CREATE TABLE directory_public_realm_entries (
     realm_id TEXT PRIMARY KEY,
-    public_metadata JSONB NOT NULL,
+    public_metadata JSONB,
     indexed_at TIMESTAMPTZ NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
     confirmed_public_at TIMESTAMPTZ,
     removed_at TIMESTAMPTZ,
-    CONSTRAINT directory_public_realm_metadata_object
-        CHECK (jsonb_typeof(public_metadata) = 'object'),
+    CONSTRAINT directory_public_realm_state CHECK (
+        (confirmed_public_at IS NOT NULL AND removed_at IS NULL
+         AND public_metadata IS NOT NULL AND jsonb_typeof(public_metadata) = 'object'
+         AND public_metadata ? 'display_name'
+         AND jsonb_typeof(public_metadata->'display_name') = 'string'
+         AND btrim(public_metadata->>'display_name') <> '')
+        OR (confirmed_public_at IS NULL AND removed_at IS NOT NULL AND public_metadata IS NULL)
+    ),
     CONSTRAINT directory_public_realm_expiry_after_index
         CHECK (expires_at > indexed_at),
     CONSTRAINT directory_public_confirmation_before_index
         CHECK (confirmed_public_at IS NULL OR confirmed_public_at <= indexed_at)
 );
+
+CREATE INDEX directory_public_realm_expiry_idx ON directory_public_realm_entries (expires_at);
+CREATE INDEX directory_public_realm_active_idx ON directory_public_realm_entries (realm_id)
+    WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
 
 -- The database administrator may provision the shared extension in advance.
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
@@ -57,12 +67,10 @@ CREATE TABLE directory_audit (
     asserted_operator_localpart TEXT,
     authentication_method TEXT,
     detail JSONB NOT NULL DEFAULT '{}'::jsonb,
-    prev_digest BYTEA,
-    audit_digest BYTEA NOT NULL
+    prev_digest BYTEA CHECK (octet_length(prev_digest) = 32),
+    audit_digest BYTEA NOT NULL CHECK (octet_length(audit_digest) = 32)
 );
 
-CREATE INDEX directory_audit_resource_idx
-    ON directory_audit (resource_kind, resource_id, occurred_at DESC);
 CREATE INDEX directory_audit_occurred_at_idx
     ON directory_audit (occurred_at DESC, audit_id DESC);
 

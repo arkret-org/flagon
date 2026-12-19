@@ -147,13 +147,6 @@ pub struct AppConfig {
     pub trust_domain: String,
     pub database_url: String,
     pub cors_allow_origin: Option<String>,
-    /// C.10.10 — require browser callers to mint an X-CSRF-Token header
-    /// matching this configured value on every state-changing admin
-    /// call. Required in production mode (startup fails closed without
-    /// it); optional only when `FLAGON_DEVELOPMENT_MODE=true`. When set,
-    /// Set-Cookie is also emitted with `SameSite=Strict` so cookie-bearing
-    /// strands are additionally CSRF-hardened.
-    pub admin_csrf_token: Option<String>,
     pub admin_token: Option<String>,
     /// A.8.4 — sliding window during which a rotating HMAC token
     /// remains valid. Defaults to 30 minutes; clients sign
@@ -281,20 +274,6 @@ impl AppConfig {
             }
             None
         };
-        let admin_csrf_token = std::env::var("FLAGON_ADMIN_CSRF_TOKEN")
-            .ok()
-            .filter(|token| !token.trim().is_empty());
-
-        // P5 HIGH — CSRF is required in production mode (i.e. not
-        // development_mode). Fail-closed at startup so an operator cannot
-        // expose the admin SPA without CSRF protection. There is no opt-out.
-        // See docs/deployment.md hardening checklist.
-        if !development_mode && admin_csrf_token.is_none() {
-            anyhow::bail!(
-                "FLAGON_ADMIN_CSRF_TOKEN is required in production mode \
-                 (FLAGON_DEVELOPMENT_MODE=false)"
-            );
-        }
         let admin_token_rotation_window_secs =
             read_u64("FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", 1_800)?;
         let admin_token_rotation_window =
@@ -366,7 +345,6 @@ impl AppConfig {
             trust_domain,
             database_url,
             cors_allow_origin,
-            admin_csrf_token,
             admin_token,
             admin_token_rotation_window,
             development_mode,
@@ -489,7 +467,6 @@ mod tests {
             ("DATABASE_URL", "postgres://localhost/unused"),
             ("FLAGON_TRUST_DOMAIN", "ak:trust_domain:local.test"),
             ("FLAGON_DEVELOPMENT_MODE", "false"),
-            ("FLAGON_ADMIN_CSRF_TOKEN", "csrf-proof"),
             ("FLAGON_ADMIN_TOKEN", "development-only-secret"),
             ("FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", "1"),
             ("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", "100"),
@@ -511,7 +488,6 @@ mod tests {
             ("FLAGON_SERVICE_METHOD_HISTORY_HEAD", " ", "verified-head"),
             ("FLAGON_TRUST_DOMAIN", "bad", "ak:trust_domain:local.test"),
             ("FLAGON_DEVELOPMENT_MODE", "maybe", "false"),
-            ("FLAGON_ADMIN_CSRF_TOKEN", "", "csrf-proof"),
             ("FLAGON_DB_POOL_MAX_SIZE", "0", "2"),
             ("FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS", "0", "1"),
             ("FLAGON_TRUSTED_PROXY", "localhost", "127.0.0.1, ::1"),

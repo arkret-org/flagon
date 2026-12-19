@@ -192,7 +192,7 @@ pub async fn execute(db: &Db, command: MaintenanceCommand) -> anyhow::Result<Val
             MaintenanceCommand::Remove { realm_id, reason } => {
                 validate_reason(&reason)?;
                 // Keep a bounded fence so a delayed pre-removal confirmation cannot resurrect a row.
-                diesel::sql_query("INSERT INTO directory_public_realm_entries (realm_id, public_metadata, indexed_at, expires_at, confirmed_public_at, removed_at) VALUES ($1,'{}',$2,$3,NULL,$2) ON CONFLICT(realm_id) DO UPDATE SET public_metadata='{}', indexed_at=EXCLUDED.indexed_at, expires_at=EXCLUDED.expires_at, confirmed_public_at=NULL, removed_at=EXCLUDED.removed_at")
+                diesel::sql_query("INSERT INTO directory_public_realm_entries (realm_id, public_metadata, indexed_at, expires_at, confirmed_public_at, removed_at) VALUES ($1,NULL,$2,$3,NULL,$2) ON CONFLICT(realm_id) DO UPDATE SET public_metadata=NULL, indexed_at=EXCLUDED.indexed_at, expires_at=EXCLUDED.expires_at, confirmed_public_at=NULL, removed_at=EXCLUDED.removed_at")
                     .bind::<Text,_>(realm_id.as_str()).bind::<Timestamptz,_>(context.now)
                     .bind::<Timestamptz,_>(context.now + SignedDuration::from_secs(MAX_CONFIRMATION_SECONDS)).execute(conn).await?;
                 (AuditEventKind::AdminResourceDeleted, Some(realm_id.to_string()), json!({"operation":"local_index_remove","reason":reason,"hidden":true,"database_identity":identity}), json!({"hidden":true}))
@@ -202,7 +202,7 @@ pub async fn execute(db: &Db, command: MaintenanceCommand) -> anyhow::Result<Val
                 // An earlier confirmation can outlive a newer one. Keep only the
                 // confirmation floor until the last possible stale expiry.
                 let fenced=diesel::sql_query("UPDATE directory_public_realm_entries SET
-                    public_metadata='{}',removed_at=confirmed_public_at,confirmed_public_at=NULL,
+                    public_metadata=NULL,removed_at=confirmed_public_at,confirmed_public_at=NULL,
                     indexed_at=$1,expires_at=confirmed_public_at+$2 * interval '1 second'
                     WHERE expires_at <= $1 AND confirmed_public_at IS NOT NULL
                     AND confirmed_public_at+$2 * interval '1 second' > $1")

@@ -30,7 +30,7 @@ protocol and remain unknown to this service.
   opaque cursor retains that time filter across subsequent pages. Choose
   one selector per request. `has_more` indicates another page in that direction.
   The verifier reads 128 rows at a time in one repeatable-read snapshot.
-- `GET /health`, `/readyz`, and the separate metrics listener `/metrics`.
+- `GET /health`, `/healthz`, `/readyz`, and the separate metrics listener `/metrics`.
 - `GET /.well-known/arkret/openapi.{json,yaml}` only when built with
   `--features openapi`. These are simplified implementation docs, not the
   [normative Arkret contracts](https://arkret.org/). Both URLs return 404 in the
@@ -57,8 +57,7 @@ and run `scripts/dev-up.sh`. The Glory/Sapid operator audit console is built wit
 `python scripts/build-admin-web.py --release`; see [admin setup](crates/admin/README.md)
 for the static server command. A static
 `FLAGON_ADMIN_TOKEN` is development-only; production audit access uses an
-active rotating HMAC key from `admin_tokens` and requires the configured admin
-CSRF token.
+active rotating HMAC key from `admin_tokens`.
 
 ## Validation
 
