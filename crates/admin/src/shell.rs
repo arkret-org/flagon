@@ -7,7 +7,7 @@ use glory::ui::Mounted;
 use crate::api::{compact_json, get_admin};
 use crate::icons::icon;
 use crate::model::{
-    AuditChainVerificationVerdict, AuditEnvelope, AuditEvent, BADGE_NEUTRAL, BADGE_WARN,
+    AuditChainVerificationVerdict, AuditEnvelope, AuditEvent, BADGE_NEUTRAL, BADGE_OK, BADGE_WARN,
 };
 
 type View = Box<dyn Widget>;
@@ -608,7 +608,7 @@ fn verification_box(snapshot: VerificationSnapshot) -> View {
             sapid::badge()
                 .unstyled()
                 .class(if outcome.ok {
-                    BADGE_NEUTRAL
+                    BADGE_OK
                 } else {
                     BADGE_WARN
                 })

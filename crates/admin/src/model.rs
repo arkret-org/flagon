@@ -2,3 +2,4 @@ pub use flagon_contracts::{AuditChainVerificationVerdict, AuditEnvelope, AuditEv
 
 pub const BADGE_NEUTRAL: &str = "badge neutral";
 pub const BADGE_WARN: &str = "badge warn";
+pub const BADGE_OK: &str = "badge ok";
