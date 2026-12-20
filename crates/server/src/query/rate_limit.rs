@@ -19,56 +19,50 @@ use salvo::http::header;
 use salvo::prelude::*;
 
 use crate::error::ApiErrorCode;
-use crate::state::{AppState, RateLimitOutcome};
+use crate::state::AppState;
 
 /// Enforce the per-IP query rate limit. Returns `true` when the
 /// request is allowed to continue. On limit-exceeded, renders a
 /// `rate_limited` response and returns `false`.
-pub fn enforce_query_rate_limit(req: &Request, res: &mut Response, state: &AppState) -> bool {
+pub async fn enforce_query_rate_limit(req: &Request, res: &mut Response, state: &AppState) -> bool {
     let max = state.config().query_max_queries_per_ip_per_min;
     if max == 0 {
         return true;
     }
     let ip = resolve_client_ip(req, state);
     let key = format!("query-ip:{ip}");
-    check(state, res, key, max)
+    check(state, res, key, max).await
 }
 
 /// Per-Realm resolve rate limit so one identifier cannot be probed at
 /// unlimited speed even across many distinct IPs.
-pub fn enforce_resolve_rate_limit(
-    req: &Request,
+pub async fn enforce_resolve_rate_limit(
     res: &mut Response,
     state: &AppState,
     resource_id: &str,
 ) -> bool {
-    if !enforce_query_rate_limit(req, res, state) {
-        return false;
-    }
     let max = state.config().query_max_resolves_per_resource_per_min;
     if max == 0 || resource_id.trim().is_empty() {
         return true;
     }
     let key = format!("query-resolve:{}", resource_id.trim());
-    check(state, res, key, max)
+    check(state, res, key, max).await
 }
 
 /// Per-search-needle rate limit. Caps how fast a single query string can be
 /// probed across the public Realm index even when requests span IPs. Reuses the
-/// per-resource-resolve cap. An empty needle is not throttled (it is the
-/// broad "list public" query the per-IP limit already covers). Returns `true`
-/// when the request may proceed.
-pub fn enforce_search_needle_rate_limit(
+/// per-resource-resolve cap. Empty searches share their own bucket.
+pub async fn enforce_search_needle_rate_limit(
     res: &mut Response,
     state: &AppState,
     needle: &str,
 ) -> bool {
     let max = state.config().query_max_resolves_per_resource_per_min;
-    if max == 0 || needle.is_empty() {
+    if max == 0 {
         return true;
     }
     let key = format!("query-search-needle:{needle}");
-    check(state, res, key, max)
+    check(state, res, key, max).await
 }
 
 /// Walk backwards from the authenticated network peer. Only a trusted
@@ -96,11 +90,15 @@ pub(crate) fn resolve_client_ip(req: &Request, state: &AppState) -> String {
     peer.to_string()
 }
 
-fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
-    match state.check_rate_limit(key, max) {
-        RateLimitOutcome::Allowed => true,
-        RateLimitOutcome::Limited { retry_after } => {
+async fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
+    match super::shared::admit(state.db(), &key, max).await {
+        Ok(None) => true,
+        Ok(Some(retry_after)) => {
             reject_rate_limited(res, retry_after, "query rate limited");
+            false
+        }
+        Err(error) => {
+            super::shared::unavailable(res, error);
             false
         }
     }

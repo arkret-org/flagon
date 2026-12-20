@@ -12,24 +12,43 @@ use arkret_wire::{Did, DidCoreId, project_did_to_core_id};
 const CONFIG_ARG: &str = "--config";
 const NO_ENV_OVERRIDES_ARG: &str = "--no-env-overrides";
 
-/// Apply the common Arkret server configuration-source contract before any
-/// worker threads are created.
-pub fn prepare_process_environment() -> anyhow::Result<()> {
-    let args = std::env::args().collect::<Vec<_>>();
-    let Some(config_path) = config_path_from_args(&args)? else {
-        dotenvy::dotenv().ok();
-        return Ok(());
-    };
+#[derive(Default)]
+pub struct Settings(std::collections::BTreeMap<String, String>);
 
-    let no_env_overrides = args.iter().any(|arg| arg == NO_ENV_OVERRIDES_ARG);
-    let ambient = relevant_environment();
-    clear_relevant_environment();
-    let file_values = read_config_environment(&config_path)?;
-    install_environment(file_values);
-    if !no_env_overrides {
-        install_environment(ambient);
+impl Settings {
+    pub fn load() -> anyhow::Result<Self> {
+        let args = std::env::args().collect::<Vec<_>>();
+        let mut env = Self::default();
+        if let Some(path) = config_path_from_args(&args)? {
+            env.0.extend(read_config_environment(&path)?);
+            if !args.iter().any(|arg| arg == NO_ENV_OVERRIDES_ARG) {
+                env.0.extend(relevant_environment());
+            }
+        } else {
+            if let Ok(entries) = dotenvy::dotenv_iter() {
+                for item in entries {
+                    let (key, value) = item?;
+                    if is_allowed_config_key(&key) {
+                        env.0.entry(key).or_insert(value);
+                    }
+                }
+            }
+            env.0.extend(relevant_environment());
+        }
+        if let Some(bind) = arg_value("--bind") {
+            env.set("FLAGON_BIND", &bind);
+        }
+        Ok(env)
     }
-    Ok(())
+    pub fn set(&mut self, key: &str, value: &str) {
+        self.0.insert(key.to_owned(), value.to_owned());
+    }
+    pub fn get(&self, key: &str) -> Result<String, std::env::VarError> {
+        self.0
+            .get(key)
+            .cloned()
+            .ok_or(std::env::VarError::NotPresent)
+    }
 }
 
 fn config_path_from_args(args: &[String]) -> anyhow::Result<Option<PathBuf>> {
@@ -104,28 +123,6 @@ fn relevant_environment() -> Vec<(String, String)> {
     std::env::vars()
         .filter(|(key, _)| is_allowed_config_key(key))
         .collect()
-}
-
-#[allow(
-    unsafe_code,
-    reason = "startup configuration mutates process environment before the Tokio runtime exists"
-)]
-fn clear_relevant_environment() {
-    for (key, _) in relevant_environment() {
-        // SAFETY: `main` calls this before constructing the Tokio runtime.
-        unsafe { std::env::remove_var(key) };
-    }
-}
-
-#[allow(
-    unsafe_code,
-    reason = "startup configuration mutates process environment before the Tokio runtime exists"
-)]
-fn install_environment(values: Vec<(String, String)>) {
-    for (key, value) in values {
-        // SAFETY: `main` calls this before constructing the Tokio runtime.
-        unsafe { std::env::set_var(key, value) };
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -210,32 +207,36 @@ impl Default for DbPoolConfig {
 }
 
 impl AppConfig {
-    pub fn from_env() -> anyhow::Result<Self> {
-        let bind = arg_value("--bind")
-            .or_else(|| std::env::var("FLAGON_BIND").ok())
+    pub fn from_settings(env: &Settings) -> anyhow::Result<Self> {
+        let bind = env
+            .get("FLAGON_BIND")
+            .ok()
             .unwrap_or_else(|| "0.0.0.0:7781".to_string());
         let bind: SocketAddr = bind
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid FLAGON_BIND={bind}: {e}"))?;
-        let metrics_bind =
-            std::env::var("FLAGON_METRICS_BIND").unwrap_or_else(|_| "127.0.0.1:9095".to_string());
+        let metrics_bind = env
+            .get("FLAGON_METRICS_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:9095".to_string());
         let metrics_bind: SocketAddr = metrics_bind
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid FLAGON_METRICS_BIND={metrics_bind}: {e}"))?;
 
-        let public_base_url =
-            std::env::var("FLAGON_PUBLIC_BASE_URL").unwrap_or_else(|_| format!("http://{bind}"));
+        let public_base_url = env
+            .get("FLAGON_PUBLIC_BASE_URL")
+            .unwrap_or_else(|_| format!("http://{bind}"));
 
         // The configured identity is the current resolvable DID. Business
         // DTOs and persistence keys use only its adapter-projected core id.
-        let service_did_raw = required_non_empty_env("FLAGON_SERVICE_DID")?;
+        let service_did_raw = required_non_empty_env(&env, "FLAGON_SERVICE_DID")?;
         let service_did = Did::new(service_did_raw.clone())
             .map_err(|error| anyhow::anyhow!("FLAGON_SERVICE_DID is not a valid DID: {error}"))?;
         let service_id = project_did_to_core_id(&service_did).map_err(|error| {
             anyhow::anyhow!("FLAGON_SERVICE_DID has no active method adapter: {error}")
         })?;
-        let method_history_head = required_non_empty_env("FLAGON_SERVICE_METHOD_HISTORY_HEAD")?;
-        let version_id = required_non_empty_env("FLAGON_SERVICE_VERSION_ID")?;
+        let method_history_head =
+            required_non_empty_env(&env, "FLAGON_SERVICE_METHOD_HISTORY_HEAD")?;
+        let version_id = required_non_empty_env(&env, "FLAGON_SERVICE_VERSION_ID")?;
         let service_resolution = ResolutionCommitment {
             did: service_did.clone(),
             method_history_head,
@@ -245,7 +246,8 @@ impl AppConfig {
         // Required trust domain on ServiceDescribe. Operators
         // SHOULD set FLAGON_TRUST_DOMAIN explicitly; the fallback only
         // exists so the in-process conformance harness keeps booting.
-        let trust_domain = std::env::var("FLAGON_TRUST_DOMAIN")
+        let trust_domain = env
+            .get("FLAGON_TRUST_DOMAIN")
             .unwrap_or_else(|_| "ak:trust_domain:local.test".to_owned());
         if arkret_wire::TrustDomainId::new(trust_domain.clone()).is_err() {
             anyhow::bail!(
@@ -253,17 +255,19 @@ impl AppConfig {
             );
         }
 
-        let database_url = std::env::var("DATABASE_URL")
+        let database_url = env
+            .get("DATABASE_URL")
             .map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?;
 
-        let cors_allow_origin = std::env::var("FLAGON_CORS_ALLOW_ORIGIN").ok();
-        let development_mode = read_bool("FLAGON_DEVELOPMENT_MODE", false)?;
+        let cors_allow_origin = env.get("FLAGON_CORS_ALLOW_ORIGIN").ok();
+        let development_mode = read_bool(&env, "FLAGON_DEVELOPMENT_MODE", false)?;
         let admin_token = if development_mode {
-            std::env::var("FLAGON_ADMIN_TOKEN")
+            env.get("FLAGON_ADMIN_TOKEN")
                 .ok()
                 .filter(|token| !token.trim().is_empty())
         } else {
-            if std::env::var("FLAGON_ADMIN_TOKEN")
+            if env
+                .get("FLAGON_ADMIN_TOKEN")
                 .ok()
                 .is_some_and(|token| !token.trim().is_empty())
             {
@@ -275,7 +279,7 @@ impl AppConfig {
             None
         };
         let admin_token_rotation_window_secs =
-            read_u64("FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", 1_800)?;
+            read_u64(&env, "FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", 1_800)?;
         let admin_token_rotation_window =
             Duration::from_secs(admin_token_rotation_window_secs.max(60));
 
@@ -283,17 +287,18 @@ impl AppConfig {
         // realistic browser dashboard happy while breaking obvious
         // enumeration sweeps. Set to 0 to disable.
         let query_max_queries_per_ip_per_min =
-            read_u64("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 600)? as u32;
+            read_u64(&env, "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 600)? as u32;
         let query_max_resolves_per_resource_per_min =
-            read_u64("FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", 120)? as u32;
+            read_u64(&env, "FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", 120)? as u32;
 
         // P2E.6 — db pool tunables.
         let defaults = DbPoolConfig::default();
-        let pool_max = read_u64("FLAGON_DB_POOL_MAX_SIZE", defaults.max_size as u64)? as u32;
+        let pool_max = read_u64(&env, "FLAGON_DB_POOL_MAX_SIZE", defaults.max_size as u64)? as u32;
         if pool_max == 0 {
             anyhow::bail!("FLAGON_DB_POOL_MAX_SIZE must be > 0");
         }
         let pool_connection_timeout_secs = read_u64(
+            &env,
             "FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS",
             defaults.connection_timeout.as_secs(),
         )?;
@@ -306,8 +311,9 @@ impl AppConfig {
         };
 
         // P5 — trusted proxy allowlist for the rate-limiter.
-        let trusted_proxy = parse_trusted_proxy(std::env::var("FLAGON_TRUSTED_PROXY").ok())?;
-        let deployment_profiles = std::env::var("FLAGON_DEPLOYMENT_PROFILES")
+        let trusted_proxy = parse_trusted_proxy(env.get("FLAGON_TRUSTED_PROXY").ok())?;
+        let deployment_profiles = env
+            .get("FLAGON_DEPLOYMENT_PROFILES")
             .ok()
             .map(|raw| {
                 raw.split(',')
@@ -317,7 +323,7 @@ impl AppConfig {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let pq_hybrid_tls_probe = std::env::var(PQ_TLS_DEPLOYMENT_PROBE_ENV).ok();
+        let pq_hybrid_tls_probe = env.get(PQ_TLS_DEPLOYMENT_PROBE_ENV).ok();
         if let Some(probe) = pq_hybrid_tls_probe.as_deref()
             && !is_valid_pq_tls_probe_value(probe)
         {
@@ -380,8 +386,8 @@ fn parse_trusted_proxy(value: Option<String>) -> anyhow::Result<Option<Vec<IpAdd
     }
 }
 
-fn required_non_empty_env(key: &str) -> anyhow::Result<String> {
-    std::env::var(key)
+fn required_non_empty_env(env: &Settings, key: &str) -> anyhow::Result<String> {
+    env.get(key)
         .map_err(|_| anyhow::anyhow!("{key} is required"))
         .and_then(|value| {
             let value = value.trim();
@@ -392,8 +398,8 @@ fn required_non_empty_env(key: &str) -> anyhow::Result<String> {
         })
 }
 
-fn read_bool(key: &str, default: bool) -> anyhow::Result<bool> {
-    match std::env::var(key) {
+fn read_bool(env: &Settings, key: &str, default: bool) -> anyhow::Result<bool> {
+    match env.get(key) {
         Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => Ok(true),
             "0" | "false" | "no" | "off" | "" => Ok(false),
@@ -403,8 +409,8 @@ fn read_bool(key: &str, default: bool) -> anyhow::Result<bool> {
     }
 }
 
-fn read_u64(key: &str, default: u64) -> anyhow::Result<u64> {
-    match std::env::var(key) {
+fn read_u64(env: &Settings, key: &str, default: u64) -> anyhow::Result<u64> {
+    match env.get(key) {
         Ok(v) if v.is_empty() => Ok(default),
         Ok(v) => {
             u64::from_str(v.trim()).map_err(|e| anyhow::anyhow!("invalid integer {key}={v}: {e}"))
@@ -424,40 +430,11 @@ fn arg_value(name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[allow(
-    unsafe_code,
-    reason = "configuration tests restore their process-local environment after synchronous validation"
-)]
 mod tests {
     use super::*;
-
-    struct Environment(Vec<(String, Option<String>)>);
-    impl Environment {
-        fn set(&mut self, key: &str, value: &str) {
-            if !self.0.iter().any(|(saved, _)| saved == key) {
-                self.0.push((key.into(), std::env::var(key).ok()));
-            }
-            // SAFETY: this module has one synchronous test; no other lib test reads these keys.
-            unsafe { std::env::set_var(key, value) };
-        }
-    }
-    impl Drop for Environment {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                // SAFETY: restore only keys owned by the synchronous configuration test.
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn operator_configuration_rejects_invalid_posture_and_values() -> anyhow::Result<()> {
-        let mut env = Environment(Vec::new());
+        let mut env = Settings::default();
         for (key, value) in [
             ("FLAGON_BIND", "127.0.0.1:7781"),
             ("FLAGON_METRICS_BIND", "127.0.0.1:9095"),
@@ -477,7 +454,7 @@ mod tests {
         ] {
             env.set(key, value);
         }
-        let good = AppConfig::from_env()?;
+        let good = AppConfig::from_settings(&env)?;
         assert!(good.admin_token.is_none());
         assert_eq!(good.admin_token_rotation_window, Duration::from_secs(60));
         assert_eq!(good.trusted_proxy.as_ref().unwrap().len(), 2);
@@ -504,7 +481,7 @@ mod tests {
         ] {
             env.set(key, invalid);
             assert!(
-                AppConfig::from_env().is_err(),
+                AppConfig::from_settings(&env).is_err(),
                 "invalid {key} must fail closed"
             );
             env.set(key, restore);
@@ -513,9 +490,9 @@ mod tests {
             "FLAGON_DEPLOYMENT_PROFILES",
             "ak.profile.sovereign_deployment.v1",
         );
-        assert!(AppConfig::from_env().is_ok());
+        assert!(AppConfig::from_settings(&env).is_ok());
         env.set("ARKRET_PQ_TLS_DEPLOYMENT_PROBE", "");
-        assert!(AppConfig::from_env().is_err());
+        assert!(AppConfig::from_settings(&env).is_err());
         assert_eq!(
             config_path_from_args(&["flagon".into(), "--config=a.env".into()])?,
             Some("a.env".into())
@@ -546,14 +523,17 @@ mod tests {
         assert!(parse_trusted_proxy(Some(" , ".into()))?.is_none());
         for boolean in ["true", "YES", "on", "1"] {
             env.set("FLAGON_DEVELOPMENT_MODE", boolean);
-            assert!(read_bool("FLAGON_DEVELOPMENT_MODE", false)?);
+            assert!(read_bool(&env, "FLAGON_DEVELOPMENT_MODE", false)?);
         }
         for boolean in ["false", "OFF", "0", ""] {
             env.set("FLAGON_DEVELOPMENT_MODE", boolean);
-            assert!(!read_bool("FLAGON_DEVELOPMENT_MODE", true)?);
+            assert!(!read_bool(&env, "FLAGON_DEVELOPMENT_MODE", true)?);
         }
         env.set("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", "");
-        assert_eq!(read_u64("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 42)?, 42);
+        assert_eq!(
+            read_u64(&env, "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 42)?,
+            42
+        );
         Ok(())
     }
 }

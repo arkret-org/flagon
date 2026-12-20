@@ -1,8 +1,4 @@
-//! Diesel mappings for the read-only Directory's operational tables.
-//!
-//! Public Realm entries use a closed raw-SQL projection in `query::realm`.
-//! This file contains only the operator audit and credential tables.
-
+//! Database projections in baseline column order.
 pub mod sql_types {
     #[derive(diesel::sql_types::SqlType, diesel::query_builder::QueryId)]
     #[diesel(postgres_type(name = "resource_kind"))]
@@ -44,4 +40,34 @@ diesel::table! {
     }
 }
 
-diesel::allow_tables_to_appear_in_same_query!(directory_audit, admin_tokens);
+diesel::table! {
+    directory_public_realm_entries (realm_id) {
+        realm_id -> Text,
+        public_metadata -> Nullable<Jsonb>,
+        indexed_at -> Timestamptz,
+        expires_at -> Timestamptz,
+        confirmed_public_at -> Nullable<Timestamptz>,
+        removed_at -> Nullable<Timestamptz>,
+    }
+}
+diesel::table! {
+    directory_query_limits (bucket) {
+        bucket -> Bytea,
+        until_at -> Timestamptz,
+        hits -> Int8,
+    }
+}
+diesel::table! {
+    directory_cursors (handle) {
+        handle -> Text,
+        expires_ms -> Int8,
+        binding -> Jsonb,
+    }
+}
+diesel::allow_tables_to_appear_in_same_query!(
+    directory_audit,
+    admin_tokens,
+    directory_public_realm_entries,
+    directory_query_limits,
+    directory_cursors
+);

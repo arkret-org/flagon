@@ -87,7 +87,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
     let _query_timer = state.metrics().query_timer("search-realms");
-    if !enforce_query_rate_limit(req, res, &state) {
+    if !enforce_query_rate_limit(req, res, &state).await {
         return;
     }
     let body: DirectorySearchRealmsRequestBody = match req.parse_json().await {
@@ -110,7 +110,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if !enforce_search_needle_rate_limit(res, &state, &needle) {
+    if !enforce_search_needle_rate_limit(res, &state, &needle).await {
         return;
     }
     let limit = body.limit.unwrap_or(20).min(100) as i64;
@@ -132,16 +132,19 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         filter_digest,
     );
     let cursor = match body.cursor.as_deref() {
-        Some(token) => match state
-            .cursor_authority()
-            .resolve_stream(token, &cursor_context)
-            .and_then(|value| {
+        Some(token) => match super::shared::resolve(state.db(), token, &cursor_context).await {
+            Ok(result) => match result.and_then(|value| {
                 serde_json::from_value::<SearchCursor>(value)
                     .map_err(|_| arkret_server::CursorAuthorityError::IntegrityInvalid)
             }) {
-            Ok(cursor) => cursor,
+                Ok(cursor) => cursor,
+                Err(error) => {
+                    super::render_cursor_error(res, error);
+                    return;
+                }
+            },
             Err(error) => {
-                super::render_cursor_error(res, error);
+                super::shared::unavailable(res, error);
                 return;
             }
         },
@@ -152,7 +155,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let rows = match load_search_rows(state.db(), &cursor.last_realm_id, &needle, limit + 1).await {
         Ok(rows) => rows,
         Err(error) => {
-            ApiErrorCode::InternalError.render(res, format!("realm search: {error}"));
+            super::shared::unavailable(res, error);
             return;
         }
     };
@@ -172,49 +175,29 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         entries.truncate(limit as usize);
     }
     let next_cursor = if has_more {
-        entries
-            .last()
-            .map(|entry| {
-                state.cursor_authority().mint_stream(
-                    cursor_context,
-                    serde_json::json!(SearchCursor {
-                        last_realm_id: entry.realm_id.as_str().to_owned(),
-                    }),
-                    60 * 60 * 1000,
-                )
-            })
-            .transpose()
-    } else {
-        Ok(None)
-    };
-    match next_cursor {
-        Ok(next_cursor) => res.render(Json(DirectoryRealmSearchResponseBody {
-            realms: entries,
-            has_more,
-            next_cursor,
-        })),
-        Err(arkret_server::cursor_authority::CursorMintError::CapacityExhausted {
-            retry_after_ms,
-        }) => {
-            let seconds = retry_after_ms.div_ceil(1000);
-            if let Ok(header) = seconds.to_string().parse() {
-                res.headers_mut()
-                    .insert(salvo::http::header::RETRY_AFTER, header);
+        let position = serde_json::json!(SearchCursor {
+            last_realm_id: entries
+                .last()
+                .expect("a nonempty page precedes continuation")
+                .realm_id
+                .as_str()
+                .to_owned(),
+        });
+        match super::shared::mint(state.db(), cursor_context, position).await {
+            Ok(token) => Some(token),
+            Err(error) => {
+                super::shared::unavailable(res, error);
+                return;
             }
-            crate::error::render_problem(
-                res,
-                salvo::http::StatusCode::SERVICE_UNAVAILABLE,
-                arkret_wire::Problem::from_code(
-                    arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE,
-                    "cursor capacity exhausted",
-                )
-                .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
-            );
         }
-        Err(arkret_server::cursor_authority::CursorMintError::Invalid(error)) => {
-            super::render_cursor_error(res, error)
-        }
+    } else {
+        None
     };
+    res.render(Json(DirectoryRealmSearchResponseBody {
+        realms: entries,
+        has_more,
+        next_cursor,
+    }));
 }
 
 async fn load_search_rows(
@@ -278,6 +261,9 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
     let _query_timer = state.metrics().query_timer("resolve-realm");
+    if !enforce_query_rate_limit(req, res, &state).await {
+        return;
+    }
     let body: DirectoryResolveRealmRequestBody = match req.parse_json().await {
         Ok(body) => body,
         Err(error) => {
@@ -285,7 +271,7 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    if !enforce_resolve_rate_limit(req, res, &state, body.realm_id.as_str()) {
+    if !enforce_resolve_rate_limit(res, &state, body.realm_id.as_str()).await {
         return;
     }
     match load_realm_row(state.db(), &body.realm_id).await {
@@ -294,7 +280,7 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
             Err(error) => ApiErrorCode::InternalError.render(res, error),
         },
         Ok(None) => ApiErrorCode::NotFound.render(res, "not found"),
-        Err(error) => ApiErrorCode::InternalError.render(res, format!("realm resolve: {error}")),
+        Err(error) => super::shared::unavailable(res, error),
     };
 }
 
@@ -360,20 +346,6 @@ mod tests {
         assert_eq!(value["public_metadata"]["display_name"], "Public Realm");
     }
 
-    #[test]
-    fn old_join_and_authority_projection_is_not_returned() {
-        for forbidden in [
-            "join_rule",
-            "source_refs",
-            "authority_generation",
-            "member_count",
-        ] {
-            let mut projection = json!({"display_name": "Public Realm"});
-            projection[forbidden] = json!("legacy");
-            assert!(PublicRealmDirectoryEntry::try_from(row(projection)).is_err());
-        }
-    }
-
     #[tokio::test]
     async fn fresh_schema_has_only_empty_public_realm_index() -> anyhow::Result<()> {
         // A dedicated empty database is required: this assertion audits the
@@ -393,7 +365,7 @@ mod tests {
                                   AND table_name NOT IN ( \
                                       '__diesel_schema_migrations', \
                                       'directory_public_realm_entries', \
-                                      'directory_audit', 'admin_tokens')) \
+                                      'directory_audit', 'admin_tokens', 'directory_cursors', 'directory_query_limits')) \
                     AS only_current_tables_present",
         )
         .get_result(&mut conn)

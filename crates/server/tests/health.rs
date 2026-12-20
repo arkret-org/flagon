@@ -1,51 +1,37 @@
-#![allow(
-    unsafe_code,
-    reason = "integration tests mutate process environment before server startup and restore it"
-)]
-
-//! Sanity test ensuring the router builds without a database.
-//! Database-backed integration tests live under `tests/it/`.
-
-use std::sync::Mutex;
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn config_rejects_missing_resolution_commitment_even_in_development() {
-    use std::env;
+    let mut env = server::config::Settings::default();
 
-    let _guard = ENV_LOCK.lock().expect("env lock");
-    unsafe {
-        env::set_var("FLAGON_BIND", "127.0.0.1:0");
-        env::set_var("FLAGON_SERVICE_DID", "did:web:directory.test");
-        env::set_var("DATABASE_URL", "postgres://localhost/__not_used__");
-        env::set_var("FLAGON_DEVELOPMENT_MODE", "true");
-        env::remove_var("FLAGON_SERVICE_METHOD_HISTORY_HEAD");
-        env::remove_var("FLAGON_SERVICE_VERSION_ID");
+    {
+        env.set("FLAGON_BIND", "127.0.0.1:0");
+        env.set("FLAGON_SERVICE_DID", "did:web:directory.test");
+        env.set("DATABASE_URL", "postgres://localhost/__not_used__");
+        env.set("FLAGON_DEVELOPMENT_MODE", "true");
     }
-    let missing_head = server::AppConfig::from_env().expect_err("history head must be required");
+    let missing_head =
+        server::AppConfig::from_settings(&env).expect_err("history head must be required");
     assert!(
         missing_head
             .to_string()
             .contains("FLAGON_SERVICE_METHOD_HISTORY_HEAD is required")
     );
 
-    unsafe {
-        env::set_var(
+    {
+        env.set(
             "FLAGON_SERVICE_METHOD_HISTORY_HEAD",
             "did-web-document-etag-fixture",
         );
     }
     let missing_version =
-        server::AppConfig::from_env().expect_err("method version must be required");
+        server::AppConfig::from_settings(&env).expect_err("method version must be required");
     assert!(
         missing_version
             .to_string()
             .contains("FLAGON_SERVICE_VERSION_ID is required")
     );
 
-    unsafe {
-        env::set_var(
+    {
+        env.set(
             "FLAGON_SERVICE_VERSION_ID",
             "did-web-document-version-fixture",
         );
@@ -54,28 +40,27 @@ fn config_rejects_missing_resolution_commitment_even_in_development() {
 
 #[test]
 fn config_builds_with_minimal_state() {
-    use std::env;
+    let mut env = server::config::Settings::default();
 
-    let _guard = ENV_LOCK.lock().expect("env lock");
     // Set the smallest viable env footprint and exercise the router builder.
     // We don't connect to Postgres here; that needs a separate integration
     // test harness.
-    unsafe {
-        env::set_var("FLAGON_BIND", "127.0.0.1:0");
-        env::set_var("FLAGON_SERVICE_DID", "did:web:directory.test");
-        env::set_var(
+    {
+        env.set("FLAGON_BIND", "127.0.0.1:0");
+        env.set("FLAGON_SERVICE_DID", "did:web:directory.test");
+        env.set(
             "FLAGON_SERVICE_METHOD_HISTORY_HEAD",
             "did-web-document-etag-fixture",
         );
-        env::set_var(
+        env.set(
             "FLAGON_SERVICE_VERSION_ID",
             "did-web-document-version-fixture",
         );
-        env::set_var("DATABASE_URL", "postgres://localhost/__not_used__");
-        env::set_var("FLAGON_DEVELOPMENT_MODE", "true");
+        env.set("DATABASE_URL", "postgres://localhost/__not_used__");
+        env.set("FLAGON_DEVELOPMENT_MODE", "true");
     }
 
-    let config = server::AppConfig::from_env().expect("config builds");
+    let config = server::AppConfig::from_settings(&env).expect("config builds");
     assert_eq!(config.service_id.as_str(), "ak:did_core:web:directory.test");
     assert_eq!(config.service_did.as_str(), "did:web:directory.test");
     assert_eq!(
@@ -93,25 +78,23 @@ fn config_builds_with_minimal_state() {
 /// bounds) is what matters for the operator health contract.
 #[test]
 fn hardening_status_shape_matches_cross_service_contract() {
-    use std::env;
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let mut env = server::config::Settings::default();
 
-    unsafe {
-        env::set_var("FLAGON_BIND", "127.0.0.1:0");
-        env::set_var("FLAGON_SERVICE_DID", "did:web:directory.test");
-        env::set_var(
+    {
+        env.set("FLAGON_BIND", "127.0.0.1:0");
+        env.set("FLAGON_SERVICE_DID", "did:web:directory.test");
+        env.set(
             "FLAGON_SERVICE_METHOD_HISTORY_HEAD",
             "did-web-document-etag-fixture",
         );
-        env::set_var(
+        env.set(
             "FLAGON_SERVICE_VERSION_ID",
             "did-web-document-version-fixture",
         );
-        env::set_var("DATABASE_URL", "postgres://localhost/__not_used__");
-        env::set_var("FLAGON_DEVELOPMENT_MODE", "true");
-        env::remove_var("FLAGON_ADMIN_TOKEN");
+        env.set("DATABASE_URL", "postgres://localhost/__not_used__");
+        env.set("FLAGON_DEVELOPMENT_MODE", "true");
     }
-    let config = server::AppConfig::from_env().expect("config builds");
+    let config = server::AppConfig::from_settings(&env).expect("config builds");
     // The hardening status function is exercised via the `/health`
     // route, but we can sanity check the contract here:
     // development_mode true and no admin token => low score
@@ -120,13 +103,13 @@ fn hardening_status_shape_matches_cross_service_contract() {
     assert!(config.admin_token.is_none());
 
     // Check production hardening signals.
-    unsafe {
-        env::set_var("FLAGON_DEVELOPMENT_MODE", "false");
+    {
+        env.set("FLAGON_DEVELOPMENT_MODE", "false");
         // Static admin bearer is development-only; production ignores it.
-        env::set_var("FLAGON_ADMIN_TOKEN", "prod-admin-token-32bytes-or-more");
-        env::set_var("FLAGON_CORS_ALLOW_ORIGIN", "https://app.example.com");
+        env.set("FLAGON_ADMIN_TOKEN", "prod-admin-token-32bytes-or-more");
+        env.set("FLAGON_CORS_ALLOW_ORIGIN", "https://app.example.com");
     }
-    let prod_config = server::AppConfig::from_env().expect("prod config builds");
+    let prod_config = server::AppConfig::from_settings(&env).expect("prod config builds");
     assert!(!prod_config.development_mode);
     assert!(prod_config.admin_token.is_none());
     assert!(prod_config.cors_allow_origin.is_some());

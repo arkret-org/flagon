@@ -1,0 +1,330 @@
+use super::*;
+
+fn signed_token(key: &str, secret: &[u8], timestamp: i64) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+    mac.update(format!("{key}:{timestamp}").as_bytes());
+    format!(
+        "hmac:{key}:{timestamp}:{}",
+        STANDARD_NO_PAD.encode(mac.finalize().into_bytes())
+    )
+}
+
+async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
+    sql(
+        db,
+        "INSERT INTO admin_tokens(key_id,secret) VALUES('key-a',decode('01020304','hex'))",
+    )
+    .await?;
+    let mut production = state.config().clone();
+    production.development_mode = false;
+    let production = AppState::new(production, db.clone())?;
+    let service = server::service(production.clone());
+    let token = signed_token(
+        "key-a",
+        &[1, 2, 3, 4],
+        arkret_canonical::Timestamp::now().as_second(),
+    );
+    let credential = server::middleware::verify_admin_credential(
+        &TestClient::get("https://local/")
+            .bearer_auth(&token)
+            .build(),
+        &production,
+    )
+    .await
+    .unwrap();
+    assert_eq!(credential.authentication_method(), "rotating_hmac");
+    assert_eq!(
+        credential.authenticated_credential_id().as_str(),
+        "admin:key-a"
+    );
+    checked_json(
+        TestClient::get("https://directory.test/_flagon/admin/audit")
+            .bearer_auth(&token)
+            .send(&service)
+            .await,
+        StatusCode::OK,
+    )
+    .await?;
+    for bad in [
+        "local-test-operator".to_owned(),
+        "hmac:".into(),
+        "hmac:key-a:bad:AA".into(),
+        "hmac:key-a:0:AA".into(),
+        format!(
+            "hmac:key-a:{}:***",
+            arkret_canonical::Timestamp::now().as_second()
+        ),
+        signed_token(
+            "missing",
+            &[1, 2, 3, 4],
+            arkret_canonical::Timestamp::now().as_second(),
+        ),
+        signed_token(
+            "key-a",
+            &[9],
+            arkret_canonical::Timestamp::now().as_second(),
+        ),
+    ] {
+        checked_json(
+            TestClient::get("https://directory.test/_flagon/admin/audit")
+                .bearer_auth(bad)
+                .send(&service)
+                .await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+    }
+    for column in ["revoked_at", "expires_at"] {
+        sql(
+            db,
+            &format!(
+                "UPDATE admin_tokens SET {column}=now()-interval '1 minute' WHERE key_id='key-a'"
+            ),
+        )
+        .await?;
+        checked_json(
+            TestClient::get("https://directory.test/_flagon/admin/audit")
+                .bearer_auth(&token)
+                .send(&service)
+                .await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+        sql(
+            db,
+            &format!("UPDATE admin_tokens SET {column}=NULL WHERE key_id='key-a'"),
+        )
+        .await?;
+    }
+    let static_credential = server::middleware::verify_admin_credential(
+        &TestClient::get("https://local/")
+            .bearer_auth("local-test-operator")
+            .build(),
+        state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(static_credential.authentication_method(), "static_bearer");
+    assert_eq!(
+        static_credential.authenticated_credential_id().as_str(),
+        "admin:static-bearer"
+    );
+    Ok(())
+}
+
+async fn surfaces(state: &AppState) -> Result<()> {
+    let missing = Service::new(
+        Router::new()
+            .push(Router::with_path("search").post(server::query::realm::search_realms))
+            .push(Router::with_path("resolve").post(server::query::realm::resolve_realm))
+            .push(Router::with_path("describe").get(server::query::describe::describe))
+            .push(Router::with_path("audit").get(server::query::admin::audit_feed))
+            .push(Router::with_path("verify").get(server::query::admin::audit_chain_verify)),
+    );
+    for path in ["describe", "audit", "verify"] {
+        checked_json(
+            TestClient::get(format!("https://local/{path}"))
+                .send(&missing)
+                .await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await?;
+    }
+    for path in ["search", "resolve"] {
+        checked_json(
+            TestClient::post(format!("https://local/{path}"))
+                .send(&missing)
+                .await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await?;
+    }
+    let service = server::service(state.clone());
+    for path in ["health", "healthz", "readyz"] {
+        assert_eq!(
+            checked_json(
+                TestClient::get(format!("https://directory.test/{path}"))
+                    .send(&service)
+                    .await,
+                StatusCode::OK
+            )
+            .await?["ok"],
+            true
+        );
+    }
+    for path in ["_arkret/describe", "_arkret/find/directory/describe"] {
+        let value = checked_json(
+            TestClient::get(format!("https://directory.test/{path}"))
+                .send(&service)
+                .await,
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(value["service_kind"], "directory_service");
+    }
+    for extension in ["json", "yaml"] {
+        let response = TestClient::get(format!(
+            "https://directory.test/.well-known/arkret/openapi.{extension}"
+        ))
+        .send(&service)
+        .await;
+        #[cfg(not(feature = "openapi"))]
+        {
+            let body = checked_json(response, StatusCode::NOT_FOUND).await?;
+            assert!(
+                body["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("unrecognized_endpoint"))
+            );
+        }
+        #[cfg(feature = "openapi")]
+        {
+            let mut response = response;
+            assert!(response.status_code.unwrap_or(StatusCode::OK).is_success());
+            let body: Value = if extension == "json" {
+                response.take_json().await?
+            } else {
+                serde_norway::from_str(&response.take_string().await?)?
+            };
+            assert!(body["paths"]["/_arkret/find/directory/realms/search"]["post"].is_object());
+        }
+    }
+    checked_json(
+        TestClient::get("https://directory.test/unknown")
+            .send(&service)
+            .await,
+        StatusCode::NOT_FOUND,
+    )
+    .await?;
+    let preflight = TestClient::options("https://directory.test/unknown")
+        .add_header("Origin", "https://admin.test", true)
+        .add_header("Access-Control-Request-Method", "POST", true)
+        .send(&service)
+        .await;
+    assert!(preflight.status_code.unwrap_or(StatusCode::OK).is_success());
+    let metrics = server::metrics_service(state.clone());
+    let mut response = TestClient::get("https://local/metrics")
+        .send(&metrics)
+        .await;
+    assert!(
+        response
+            .take_string()
+            .await?
+            .contains("flagon_db_pool_connections")
+    );
+    assert_eq!(
+        TestClient::get("https://local/unknown")
+            .send(&metrics)
+            .await
+            .status_code,
+        Some(StatusCode::NOT_FOUND)
+    );
+    Ok(())
+}
+
+async fn query_limits(db: &Db, state: &AppState) -> Result<()> {
+    let mut trusted_config = state.config().clone();
+    trusted_config.query_max_queries_per_ip_per_min = 1;
+    trusted_config.trusted_proxy = Some(vec!["127.0.0.1".parse()?]);
+    let trusted = AppState::new(trusted_config.clone(), db.clone())?;
+    for forwarded in ["198.51.100.1, 10.0.0.1", "198.51.100.2"] {
+        let mut request = TestClient::get("https://local/")
+            .add_header("X-Forwarded-For", forwarded, true)
+            .build();
+        *request.remote_addr_mut() = "127.0.0.1:8000".parse::<std::net::SocketAddr>()?.into();
+        assert!(
+            server::query::rate_limit::enforce_query_rate_limit(
+                &request,
+                &mut Response::new(),
+                &trusted
+            )
+            .await
+        );
+        assert!(
+            !server::query::rate_limit::enforce_query_rate_limit(
+                &request,
+                &mut Response::new(),
+                &trusted
+            )
+            .await
+        );
+    }
+    let mut forwarded = TestClient::get("https://local/")
+        .add_header("X-Forwarded-For", "198.51.100.3, 10.0.0.1", true)
+        .build();
+    *forwarded.remote_addr_mut() = "127.0.0.1:8000".parse::<std::net::SocketAddr>()?.into();
+    assert!(
+        !server::query::rate_limit::enforce_query_rate_limit(
+            &forwarded,
+            &mut Response::new(),
+            &trusted
+        )
+        .await
+    );
+    let untrusted = AppState::new(trusted_config, db.clone())?;
+    for (index, forwarded) in ["198.51.100.3", "198.51.100.4"].into_iter().enumerate() {
+        let mut request = TestClient::get("https://local/")
+            .add_header("X-Forwarded-For", forwarded, true)
+            .build();
+        *request.remote_addr_mut() = format!("192.0.2.1:{}", 8000 + index)
+            .parse::<std::net::SocketAddr>()?
+            .into();
+        assert_eq!(
+            server::query::rate_limit::enforce_query_rate_limit(
+                &request,
+                &mut Response::new(),
+                &untrusted
+            )
+            .await,
+            index == 0
+        );
+    }
+    let mut cfg = state.config().clone();
+    cfg.query_max_queries_per_ip_per_min = 1;
+    let limited = AppState::new(cfg.clone(), db.clone())?;
+    let service = server::service(limited);
+    checked_json(search(&service, json!({})).await, StatusCode::OK).await?;
+    let response = search(&service, json!({})).await;
+    assert!(response.headers().contains_key("retry-after"));
+    checked_json(response, StatusCode::TOO_MANY_REQUESTS).await?;
+    cfg.query_max_queries_per_ip_per_min = 0;
+    cfg.query_max_resolves_per_resource_per_min = 1;
+    let limited = AppState::new(cfg, db.clone())?;
+    let service = server::service(limited);
+    checked_json(resolve(&service, &realm(2)).await, StatusCode::OK).await?;
+    checked_json(
+        resolve(&service, &realm(2)).await,
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await?;
+    checked_json(
+        search(&service, json!({"query":"Alpha"})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    checked_json(
+        search(&service, json!({"query":"  aLPHA  "})).await,
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_credentials_in_isolation() -> Result<()> {
+    isolated(async |db, state, _url, _schema| admin_credentials(db, state).await).await
+}
+
+#[tokio::test]
+async fn surfaces_in_isolation() -> Result<()> {
+    isolated(async |_db, state, _url, _schema| surfaces(state).await).await
+}
+
+#[tokio::test]
+async fn query_limits_in_isolation() -> Result<()> {
+    isolated(async |db, state, _url, _schema| {
+        super::directory::seed_realms(db).await?;
+        query_limits(db, state).await
+    })
+    .await
+}

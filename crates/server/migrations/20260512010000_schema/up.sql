@@ -11,6 +11,20 @@ CREATE TYPE audit_event_kind AS ENUM (
     'expiry_purged'
 );
 
+CREATE TABLE directory_query_limits (
+    bucket BYTEA PRIMARY KEY,
+    until_at TIMESTAMPTZ NOT NULL,
+    hits BIGINT NOT NULL CHECK (hits > 0)
+);
+CREATE INDEX directory_query_limits_expiry ON directory_query_limits (until_at);
+
+CREATE TABLE directory_cursors (
+    handle TEXT PRIMARY KEY,
+    expires_ms BIGINT NOT NULL,
+    binding JSONB NOT NULL
+);
+CREATE INDEX directory_cursor_expiry ON directory_cursors (expires_ms);
+
 CREATE TABLE directory_public_realm_entries (
     realm_id TEXT PRIMARY KEY,
     public_metadata JSONB,
@@ -74,14 +88,14 @@ CREATE TABLE directory_audit (
 CREATE INDEX directory_audit_occurred_at_idx
     ON directory_audit (occurred_at DESC, audit_id DESC);
 
-CREATE FUNCTION directory_audit_block_update()
+CREATE FUNCTION directory_audit_append_only()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
-    RAISE EXCEPTION 'directory_audit is append-only; UPDATE forbidden by chained digest invariant';
+    RAISE EXCEPTION 'directory_audit is append-only; mutation forbidden by chained digest invariant';
 END;
 $$;
 
-CREATE TRIGGER directory_audit_block_update
-    BEFORE UPDATE ON directory_audit
-    FOR EACH ROW
-    EXECUTE FUNCTION directory_audit_block_update();
+CREATE TRIGGER directory_audit_append_only
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON directory_audit
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION directory_audit_append_only();

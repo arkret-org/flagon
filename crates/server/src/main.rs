@@ -9,26 +9,20 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    server::config::prepare_process_environment()?;
+    let env = server::config::Settings::load()?;
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(
+            env.get("RUST_LOG").unwrap_or_default(),
+        ))
+        .init();
+    let config = AppConfig::from_settings(&env)?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run())
+        .block_on(run(config))
 }
 
-async fn run() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
-
-    let config = AppConfig::from_env()?;
-
-    // `database_url` is threaded explicitly to everything that needs it
-    // (`Db::connect_with` / `run_migrations`); we do NOT write it back into the
-    // process environment. Offline Diesel tooling (`diesel print-schema`) reads
-    // `DATABASE_URL` from `.env` / the shell, not from this runtime process, so
-    // an `unsafe std::env::set_var` here bought nothing and was unsound under
-    // the multi-threaded tokio runtime.
+async fn run(config: AppConfig) -> anyhow::Result<()> {
     let db = Db::connect_with(&config.database_url, &config.db_pool)?;
     db.run_migrations(&config.database_url).await?;
     let state = AppState::new(config.clone(), db)?;

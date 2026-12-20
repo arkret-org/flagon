@@ -37,6 +37,9 @@ callback, or automatic revalidation/renewal worker. The public protocol still
 contains exactly describe, search_realms and resolve_realm.
 
 Start the service once against the current fresh schema to apply its migration.
+Give the query role SELECT, INSERT and DELETE on `directory_cursors` and SELECT,
+INSERT, UPDATE and DELETE on `directory_query_limits`. All replicas of the same
+service share these tables. Keep independent deployments in distinct schemas.
 Give the maintenance PostgreSQL role only schema USAGE, SELECT/INSERT/UPDATE/
 DELETE on `directory_public_realm_entries`, SELECT/INSERT on `directory_audit`,
 and USAGE on `directory_audit_audit_id_seq`. Do not use the read-service role

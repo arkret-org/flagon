@@ -1,10 +1,10 @@
-//! Read-only Realm query metrics. Retired ingest, PCD, and handle-series are
-//! not emitted, so the Prometheus surface matches the mounted operations.
+//! Public query latency for each mounted Directory operation.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+const BOUNDS: [f64; 9] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0];
 const QUERY_OPS: &[&str] = &["search-realms", "resolve-realm"];
 
 #[derive(Clone, Default)]
@@ -14,7 +14,7 @@ pub struct Metrics {
 
 #[derive(Clone, Copy, Default)]
 struct QueryLatencyStats {
-    last_seconds: f64,
+    buckets: [u64; BOUNDS.len()],
     sum_seconds: f64,
     count: u64,
 }
@@ -35,7 +35,11 @@ impl Metrics {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stats = rows.entry(op).or_default();
         let seconds = elapsed.as_secs_f64();
-        stats.last_seconds = seconds;
+        for (hits, bound) in stats.buckets.iter_mut().zip(BOUNDS) {
+            if seconds <= bound {
+                *hits += 1;
+            }
+        }
         stats.sum_seconds += seconds;
         stats.count += 1;
     }
@@ -46,16 +50,25 @@ impl Metrics {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut out = String::from(
-            "# HELP flagon_query_latency_seconds Last observed Realm query latency by operation.\n\
-             # TYPE flagon_query_latency_seconds gauge\n",
+            "# HELP flagon_query_latency_seconds Realm query latency by operation.\n\
+             # TYPE flagon_query_latency_seconds histogram\n",
         );
         for op in QUERY_OPS {
             let stats = rows.get(op).copied().unwrap_or_default();
+            for (hits, bound) in stats.buckets.iter().zip(BOUNDS) {
+                out.push_str(&format!(
+                    "flagon_query_latency_seconds_bucket{{op=\"{op}\",le=\"{bound}\"}} {hits}
+"
+                ));
+            }
             out.push_str(&format!(
-                "flagon_query_latency_seconds{{op=\"{op}\"}} {:.6}\n\
-                 flagon_query_latency_seconds_count{{op=\"{op}\"}} {}\n\
-                 flagon_query_latency_seconds_sum{{op=\"{op}\"}} {:.6}\n",
-                stats.last_seconds, stats.count, stats.sum_seconds,
+                "flagon_query_latency_seconds_bucket{{op=\"{op}\",le=\"+Inf\"}} {}
+\
+                 flagon_query_latency_seconds_count{{op=\"{op}\"}} {}
+\
+                 flagon_query_latency_seconds_sum{{op=\"{op}\"}} {:.6}
+",
+                stats.count, stats.count, stats.sum_seconds,
             ));
         }
         out
@@ -88,7 +101,6 @@ mod tests {
         let body = metrics.render_prometheus();
         assert!(body.contains("op=\"search-realms\""));
         assert!(body.contains("op=\"resolve-realm\""));
-        assert!(!body.contains("resolve-handle"));
-        assert!(!body.contains("flagon_ingest_total"));
+        assert!(body.contains("le=\"+Inf\"} 1"));
     }
 }

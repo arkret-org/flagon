@@ -8,8 +8,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let command = command_from_args(&args)?;
-    server::config::prepare_process_environment()?;
-    let database_url = std::env::var("DATABASE_URL")?;
+    let database_url = server::config::Settings::load()?.get("DATABASE_URL")?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
