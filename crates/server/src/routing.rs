@@ -74,10 +74,26 @@ fn directory_router() -> Router {
     // Query face — no transport signature required (search/resolve are
     // read-only against the indexed view, and CORS / auth gating is
     // handled per-handler where applicable).
+    let mut mounted = arkret_server::MountedOperationRegistry::default();
+    let mut route = |method: &str, suffix: &'static str| {
+        mounted
+            .register_http_json(method, &format!("/_arkret/find/directory/{suffix}"))
+            .expect("directory route must match its canonical binding");
+        Router::with_path(suffix)
+    };
     let query_routes = Router::new()
-        .push(Router::with_path("describe").get(query::describe::describe))
-        .push(Router::with_path("realms/search").post(query::realm::search_realms))
-        .push(Router::with_path("realms/resolve").post(query::realm::resolve_realm));
+        .push(route("GET", "describe").get(query::describe::describe))
+        .push(route("POST", "realms/search").post(query::realm::search_realms))
+        .push(route("POST", "realms/resolve").post(query::realm::resolve_realm));
+    mounted
+        .require_profile(arkret_wire::ProfileId::DIRECTORY_SERVICE_V1)
+        .expect("directory profile must have all required handlers");
+    assert!(
+        query::describe::SUPPORTED_OPERATION_BUNDLES
+            .iter()
+            .all(|id| mounted.provides_bundle(arkret_wire::ServiceKind::DirectoryService, id)),
+        "directory must bind every advertised operation"
+    );
 
     // Directory current-v1 is permanently read-only. No protocol write route
     // or compatibility alias is mounted.

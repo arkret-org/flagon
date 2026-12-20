@@ -31,7 +31,7 @@ horme.workspace = true
 arkret-canonical = { workspace = true, features = ["postgres"] }
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
-arkret-server.workspace = true
+arkret-server = { workspace = true, features = ["salvo"] }
 arkret-wire.workspace = true
 flagon-contracts.workspace = true
 

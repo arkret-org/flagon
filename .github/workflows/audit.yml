@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: c6c83af032abcbe83d13e7f30f54ee670779510d
+          ref: 23c702167583dfe7cbf22e4f33062e8f0df515d4
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 

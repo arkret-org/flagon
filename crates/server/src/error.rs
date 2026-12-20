@@ -2,30 +2,9 @@
 //!
 //! The read-only query and admin faces use canonical Arkret codes.
 
+pub(crate) use arkret_server::salvo::render_problem;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-
-pub(crate) fn render_problem(
-    res: &mut Response,
-    status: StatusCode,
-    envelope: arkret_wire::Problem,
-) {
-    let problem = envelope.with_status(status.as_u16());
-    let mut output = salvo::http::Problem::new(status)
-        .kind(problem.problem_type)
-        .title(problem.title)
-        .detail(problem.detail)
-        .with_extensions(
-            problem
-                .extensions
-                .into_iter()
-                .collect::<serde_json::Map<_, _>>(),
-        );
-    if let Some(instance) = problem.instance {
-        output = output.instance(instance);
-    }
-    res.render(output);
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ApiErrorCode {
