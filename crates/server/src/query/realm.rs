@@ -104,12 +104,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
 
     // Keep the literal in both keys. Leave non-ASCII case handling to ILIKE:
     // Rust's contextual final sigma can differ from PostgreSQL's lowercasing.
-    let needle = body
-        .query
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let needle = body.query.trim().to_ascii_lowercase();
     if !enforce_search_needle_rate_limit(res, &state, &needle).await {
         return;
     }

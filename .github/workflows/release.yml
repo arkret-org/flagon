@@ -55,7 +55,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-org/arkret-rust-sdk
-          ref: 707ec8a56e9b2bdc345c7fd1874a59be2137f1e8
+          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - name: Prepare Glory and Sapid sources
         shell: bash
@@ -112,7 +112,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-org/arkret-rust-sdk
-          ref: 707ec8a56e9b2bdc345c7fd1874a59be2137f1e8
+          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
       - name: Prepare Glory and Sapid sources
         run: bash .ci/checkout-ui-dependencies.sh

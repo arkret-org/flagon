@@ -12,16 +12,7 @@ pub(crate) fn render_cursor_error(
 ) {
     match error {
         arkret_server::CursorAuthorityError::ParamInvalid(message) => {
-            crate::error::render_problem(
-                response,
-                ApiErrorCode::ParamInvalid.http_status(),
-                arkret_wire::Problem::from_code(arkret_wire::ErrorCode::PARAM_INVALID, message)
-                    .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:"))
-                    .with_extension(
-                        "reason_code",
-                        serde_json::json!(arkret_wire::ReasonCode::INVALID_CURSOR),
-                    ),
-            );
+            ApiErrorCode::CursorInvalid.render(response, message);
         }
         arkret_server::CursorAuthorityError::Expired => {
             ApiErrorCode::CursorExpired.render(response, "cursor has expired");
@@ -49,7 +40,7 @@ mod cursor_error_tests {
         for (error, code, status) in [
             (
                 CursorAuthorityError::ParamInvalid("invalid wire".into()),
-                "param_invalid",
+                "cursor_invalid",
                 400,
             ),
             (CursorAuthorityError::Expired, "cursor_expired", 410),
@@ -67,8 +58,8 @@ mod cursor_error_tests {
                 problem.error_code(),
                 arkret_wire::ErrorCode::from_wire(code)
             );
-            if code == "param_invalid" {
-                assert_eq!(problem.extensions["reason_code"], "invalid_cursor");
+            if code == "cursor_invalid" {
+                assert!(!problem.extensions.contains_key("reason_code"));
             }
         }
     }

@@ -80,9 +80,9 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
     let problem: arkret_wire::Problem = serde_json::from_value(malformed.clone())?;
     assert_eq!(
         problem.error_code(),
-        Some(arkret_wire::ErrorCode::ParamInvalid)
+        Some(arkret_wire::ErrorCode::CursorInvalid)
     );
-    assert_eq!(malformed["reason_code"], "invalid_cursor");
+    assert!(malformed.get("reason_code").is_none());
     for path in ["realms/search", "realms/resolve"] {
         let response = TestClient::post(format!(
             "https://directory.test/_arkret/find/directory/{path}"
