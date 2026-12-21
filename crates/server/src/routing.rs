@@ -15,9 +15,32 @@ use crate::state::AppState;
 #[cfg(feature = "openapi")]
 mod openapi;
 
+#[handler]
+async fn sanitize_forwarding(req: &mut Request, depot: &mut Depot) {
+    if let Ok(state) = depot.get_typed::<AppState>() {
+        let source = crate::query::rate_limit::resolve_client_ip(req, state);
+        req.extensions_mut()
+            .insert(crate::query::rate_limit::ObservedSource(source));
+    }
+    let names: Vec<_> = req
+        .headers()
+        .keys()
+        .filter(|name| {
+            matches!(name.as_str(), "forwarded" | "x-real-ip")
+                || name.as_str().starts_with("x-forwarded-")
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        req.headers_mut().remove(name);
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     let cors_origin = state.config().cors_allow_origin.clone();
-    let mut root = Router::new().hoop(affix_state::inject(state));
+    let mut root = Router::new()
+        .hoop(affix_state::inject(state))
+        .hoop(sanitize_forwarding);
     if let Some(origin) = cors_origin {
         root = root.hoop(cors_handler_for_origin(origin));
     }

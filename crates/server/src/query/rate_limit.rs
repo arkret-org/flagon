@@ -65,29 +65,59 @@ pub async fn enforce_search_needle_rate_limit(
     check(state, res, key, max).await
 }
 
+#[derive(Clone)]
+pub(crate) struct ObservedSource(pub String);
+
 /// Walk backwards from the authenticated network peer. Only a trusted
 /// proxy can vouch for the address immediately to its left.
 pub(crate) fn resolve_client_ip(req: &Request, state: &AppState) -> String {
-    let Some(mut peer) = req.remote_addr().ip() else {
-        return req.remote_addr().to_string();
+    if let Some(source) = req.extensions().get::<ObservedSource>() {
+        return source.0.clone();
+    }
+    forwarded_source(req, state.config().trusted_proxy.as_deref().unwrap_or(&[]))
+}
+
+fn forwarded_source(req: &Request, trusted: &[IpAddr]) -> String {
+    let Some(mut peer) = req.remote_addr().ip().map(|ip| ip.to_canonical()) else {
+        return "unknown".to_owned();
     };
-    let trusted = state.config().trusted_proxy.as_deref().unwrap_or(&[]);
     if trusted.contains(&peer) {
         let chain: Vec<_> = req.headers().get_all("x-forwarded-for").iter().collect();
         for header in chain.into_iter().rev() {
-            let Ok(value) = header.to_str() else { break };
+            let Ok(value) = header.to_str() else {
+                return "unknown".to_owned();
+            };
             for part in value.rsplit(',') {
                 let Ok(ip) = part.trim().parse::<IpAddr>() else {
-                    return peer.to_string();
+                    return "unknown".to_owned();
                 };
-                peer = ip;
+                peer = ip.to_canonical();
                 if !trusted.contains(&peer) {
                     return peer.to_string();
                 }
             }
         }
+        return "unknown".to_owned();
     }
     peer.to_string()
+}
+
+#[cfg(test)]
+#[test]
+fn source_stops_at_first_untrusted_peer_and_does_not_skip_invalid_hops() {
+    let mut req = Request::new();
+    *req.remote_addr_mut() = "10.0.0.1:9000"
+        .parse::<std::net::SocketAddr>()
+        .unwrap()
+        .into();
+    let trusted = ["10.0.0.1".parse().unwrap()];
+    req.headers_mut()
+        .insert("x-forwarded-for", "203.0.113.7, 192.0.2.2".parse().unwrap());
+    assert_eq!(forwarded_source(&req, &[]), "10.0.0.1");
+    assert_eq!(forwarded_source(&req, &trusted), "192.0.2.2");
+    req.headers_mut()
+        .insert("x-forwarded-for", "203.0.113.7, invalid".parse().unwrap());
+    assert_eq!(forwarded_source(&req, &trusted), "unknown");
 }
 
 async fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
