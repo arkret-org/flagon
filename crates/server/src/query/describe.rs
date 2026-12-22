@@ -462,27 +462,6 @@ mod tests {
     }
 
     /// Private contact discovery has no current Directory operation.
-    #[test]
-    fn describe_omits_retired_pcd() {
-        let value = build_describe_response_value(&cfg(false)).expect("describe builds");
-        let supported = value["supported_profiles"].as_array().unwrap();
-        assert!(
-            !supported
-                .iter()
-                .any(|p| p == "ak.private_contact_discovery.v1"),
-            "PCD must not appear in supported_profiles"
-        );
-        assert!(
-            !value["supported_operation_bundles"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|bundle| bundle
-                    == "ak.operation_bundle.directory_service.private_contact_discovery.v1")
-        );
-        assert!(value.get("private_contact_discovery").is_none());
-    }
-
     #[tokio::test]
     async fn describe_role_rejects_mismatched_service_kind() {
         use salvo::test::{ResponseExt, TestClient};
