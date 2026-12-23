@@ -53,12 +53,12 @@ pub(super) async fn mint(
     context: CursorBindingContext,
     position: Value,
 ) -> anyhow::Result<String> {
-    let (token, record) = CursorAuthority::mint_stream(context, position, 3_600_000)?;
     let mut conn = db.get().await?;
     conn.transaction::<_, anyhow::Error,_>(async move |conn| {
         // Serialize admission only, so readers never wait behind the capacity check.
         sql_query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))").execute(conn).await?;
-        sql_query("DELETE FROM directory_cursors WHERE expires_ms <= (extract(epoch from statement_timestamp())*1000)::bigint").execute(conn).await?;
+        let (token, record) = CursorAuthority::mint_stream(context, position, 3_600_000)?;
+        sql_query("DELETE FROM directory_cursors WHERE expires_ms <= $1").bind::<BigInt,_>(record.issued_at_ms).execute(conn).await?;
         let used = sql_query("SELECT count(*) AS n FROM directory_cursors").get_result::<Counter>(conn).await?;
         anyhow::ensure!(used.n < 16_384,"directory cursor capacity exhausted");
         sql_query("INSERT INTO directory_cursors(handle,expires_ms,binding) VALUES($1,$2,$3)")
