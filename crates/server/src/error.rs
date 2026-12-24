@@ -23,12 +23,12 @@ impl ApiErrorCode {
     // -------- canonical Arkret codes used here --------
     #[allow(non_upper_case_globals)]
     pub const JsonInvalid: Self = Self::new(
-        arkret_wire::ErrorCode::JSON_INVALID,
+        arkret_wire::ReasonCode::JSON_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const QueryInvalid: Self = Self::new(
-        arkret_wire::ErrorCode::QUERY_INVALID,
+        arkret_wire::ReasonCode::QUERY_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
@@ -38,20 +38,20 @@ impl ApiErrorCode {
     );
     #[allow(non_upper_case_globals)]
     pub const ParamInvalid: Self = Self::new(
-        arkret_wire::ErrorCode::PARAM_INVALID,
+        arkret_wire::ReasonCode::PARAM_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const CursorInvalid: Self = Self::new(
-        arkret_wire::ErrorCode::CURSOR_INVALID,
+        arkret_wire::ReasonCode::CURSOR_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
     pub const CursorExpired: Self =
-        Self::new(arkret_wire::ErrorCode::CURSOR_EXPIRED, StatusCode::GONE);
+        Self::new(arkret_wire::ReasonCode::CURSOR_EXPIRED, StatusCode::GONE);
     #[allow(non_upper_case_globals)]
     pub const CursorIntegrityInvalid: Self = Self::new(
-        arkret_wire::ErrorCode::CURSOR_INTEGRITY_INVALID,
+        arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID,
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
@@ -68,7 +68,7 @@ impl ApiErrorCode {
     );
     #[allow(non_upper_case_globals)]
     pub const UnrecognizedEndpoint: Self = Self::new(
-        arkret_wire::ErrorCode::UNRECOGNIZED_ENDPOINT,
+        arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
         StatusCode::NOT_FOUND,
     );
     #[allow(non_upper_case_globals)]

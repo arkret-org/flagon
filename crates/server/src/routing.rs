@@ -436,7 +436,7 @@ async fn api_not_found(res: &mut Response) {
         res,
         StatusCode::NOT_FOUND,
         arkret_wire::Problem::from_code(
-            arkret_wire::ErrorCode::UNRECOGNIZED_ENDPOINT,
+            arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
             "no such directory route",
         )
         .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
