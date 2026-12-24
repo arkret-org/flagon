@@ -73,11 +73,6 @@ jobs:
       - name: Test flagon
         run: cargo test --locked --workspace
 
-      # The database service starts empty; this test audits its migrated schema
-      # and must execute in addition to the ordinary workspace tests.
-      - name: PostgreSQL fresh-schema isolation
-        run: cargo test --locked -p server --lib fresh_schema_has_only_empty_public_realm_index -- --include-ignored --nocapture
-
       - name: Install cargo-tarpaulin
         run: cargo install cargo-tarpaulin --locked
 

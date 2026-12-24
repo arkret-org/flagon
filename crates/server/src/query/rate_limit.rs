@@ -51,7 +51,7 @@ pub async fn enforce_resolve_rate_limit(
 
 /// Per-search-needle rate limit. Caps how fast a single query string can be
 /// probed across the public Realm index even when requests span IPs. Reuses the
-/// per-resource-resolve cap. Empty searches share their own bucket.
+/// per-resource-resolve cap.
 pub async fn enforce_search_needle_rate_limit(
     res: &mut Response,
     state: &AppState,

@@ -483,7 +483,8 @@ mod tests {
         let body: serde_json::Value = response.take_json().await.unwrap();
         assert_eq!(
             body["type"],
-            json!("https://arkret.org/problems/param_invalid")
+            json!("https://arkret.org/problems/invalid_request")
         );
+        assert_eq!(body["reason_code"], "param_invalid");
     }
 }

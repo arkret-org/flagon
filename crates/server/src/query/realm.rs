@@ -97,14 +97,16 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    if let Err(error) = body.validate() {
-        ApiErrorCode::SchemaViolation.render(res, error.to_string());
-        return;
-    }
-
-    // Keep the literal in both keys. Leave non-ASCII case handling to ILIKE:
-    // Rust's contextual final sigma can differ from PostgreSQL's lowercasing.
-    let needle = body.query.trim().to_ascii_lowercase();
+    let mut needle = match body.validated_query() {
+        Ok(query) => query,
+        Err(error) => {
+            ApiErrorCode::SchemaViolation.render(res, error.to_string());
+            return;
+        }
+    };
+    // Use one normalized literal for limiting, cursor binding and matching.
+    // PostgreSQL handles non-ASCII case folding during ILIKE.
+    needle.make_ascii_lowercase();
     if !enforce_search_needle_rate_limit(res, &state, &needle).await {
         return;
     }
@@ -195,6 +197,19 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }));
 }
 
+fn search_pattern(needle: &str) -> String {
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for ch in needle.chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            pattern.push('!');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
 async fn load_search_rows(
     db: &crate::db::Db,
     after: &str,
@@ -205,17 +220,7 @@ async fn load_search_rows(
     if needle.contains('\0') {
         return Ok(Vec::new());
     }
-    // display_name is required. The empty selector becomes %% and needs no
-    // separate OR branch that could prevent a generic plan using pg_trgm.
-    let mut pattern = String::with_capacity(needle.len() + 2);
-    pattern.push('%');
-    for ch in needle.chars() {
-        if matches!(ch, '!' | '%' | '_') {
-            pattern.push('!');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
+    let pattern = search_pattern(needle);
     let mut conn = db.queries();
     let rows = diesel::sql_query(
         "SELECT realm_id, public_metadata, indexed_at, expires_at \
@@ -341,6 +346,12 @@ mod tests {
         assert_eq!(value["public_metadata"]["display_name"], "Public Realm");
     }
 
+    #[test]
+    fn search_preserves_literal_wildcards() {
+        assert_eq!(search_pattern("a%_!"), "%a!%!_!!%");
+        assert_eq!(search_pattern("x"), "%x%");
+    }
+
     #[tokio::test]
     async fn fresh_schema_has_only_empty_public_realm_index() -> anyhow::Result<()> {
         // A dedicated empty database is required: this assertion audits the
@@ -354,14 +365,12 @@ mod tests {
         let shape: FreshSchemaShape = diesel::sql_query(
             "SELECT to_regclass('public.directory_public_realm_entries') IS NOT NULL \
                     AS public_index_present, \
-                    NOT EXISTS (SELECT 1 FROM information_schema.tables \
-                                WHERE table_schema = 'public' \
-                                  AND table_type = 'BASE TABLE' \
-                                  AND table_name NOT IN ( \
-                                      '__diesel_schema_migrations', \
-                                      'directory_public_realm_entries', \
-                                      'directory_audit', 'admin_tokens', 'directory_cursors', 'directory_query_limits')) \
-                    AS only_current_tables_present",
+                    (SELECT array_agg(table_name::text ORDER BY table_name::text COLLATE \"C\") \
+                     FROM information_schema.tables \
+                     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
+                       AND table_name <> '__diesel_schema_migrations') \
+                    = ARRAY['admin_tokens', 'directory_audit', 'directory_cursors', \
+                            'directory_public_realm_entries', 'directory_query_limits'] AS only_current_tables_present",
         )
         .get_result(&mut conn)
         .await?;
@@ -371,8 +380,67 @@ mod tests {
             RealmId::new("ak:realm:AXXwKm5bWs7Plj3J5iRyqGeeNU99_oZCMnjtWom6sFeR".to_owned())?;
         drop(conn);
 
-        assert!(load_search_rows(&db, "", "", 10).await?.is_empty());
+        assert!(load_search_rows(&db, "", "x", 10).await?.is_empty());
         assert!(load_realm_row(&db, &realm_id).await?.is_none());
+
+        use salvo::test::{ResponseExt, TestClient};
+
+        use crate::config::{AppConfig, Settings};
+        let mut settings = Settings::default();
+        for (key, value) in [
+            ("FLAGON_SERVICE_DID", "did:web:directory.test"),
+            ("FLAGON_SERVICE_METHOD_HISTORY_HEAD", "verified-head"),
+            ("FLAGON_SERVICE_VERSION_ID", "verified-version"),
+            ("DATABASE_URL", database_url.as_str()),
+            ("FLAGON_TRUST_DOMAIN", "ak:trust_domain:local.test"),
+            ("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", "0"),
+            ("FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", "1"),
+        ] {
+            settings.set(key, value);
+        }
+        let state = AppState::new(AppConfig::from_settings(&settings)?, db)?;
+        let service = crate::routing::service(state);
+        let url = "http://local/_arkret/find/directory/realms/search";
+        for literal in ["", "   ", "\u{3000}\u{a0}"] {
+            let mut response = TestClient::post(url)
+                .json(&json!({"query":literal}))
+                .send(&service)
+                .await;
+            assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
+            let problem: arkret_wire::Problem = response.take_json().await?;
+            assert_eq!(problem.code(), "schema_violation");
+        }
+        // Exercise a single scalar without relying on earlier rate-limit rows.
+        settings.set("FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", "0");
+        let single = crate::routing::service(AppState::new(
+            AppConfig::from_settings(&settings)?,
+            crate::db::Db::connect(&database_url)?,
+        )?);
+        let mut response = TestClient::post(url)
+            .json(&json!({"query":"\u{754c}"}))
+            .send(&single)
+            .await;
+        assert_eq!(
+            response.status_code.unwrap_or(StatusCode::OK),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response.take_json::<serde_json::Value>().await?["realms"],
+            json!([])
+        );
+        // Use a distinct rate-limit bucket on each coverage rerun.
+        let literal = format!("e\u{301}{}", arkret_wire::new_prefixed_uuid7("ak:request:"));
+        let equivalent = arkret_canonical::to_nfc(&literal);
+        for (query, expected) in [
+            (literal, StatusCode::OK),
+            (format!(" {equivalent} "), StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let res = TestClient::post(url)
+                .json(&json!({"query":query}))
+                .send(&service)
+                .await;
+            assert_eq!(res.status_code.unwrap_or(StatusCode::OK), expected);
+        }
         Ok(())
     }
 }

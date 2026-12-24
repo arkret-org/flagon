@@ -37,15 +37,22 @@ mod cursor_error_tests {
     #[tokio::test]
     async fn cursor_stages_render_typed_problem_codes() {
         use arkret_server::CursorAuthorityError;
-        for (error, code, status) in [
+        for (error, code, reason, status) in [
             (
                 CursorAuthorityError::ParamInvalid("invalid wire".into()),
+                "invalid_request",
                 "cursor_invalid",
                 400,
             ),
-            (CursorAuthorityError::Expired, "cursor_expired", 410),
+            (
+                CursorAuthorityError::Expired,
+                "stream_resync_required",
+                "cursor_expired",
+                409,
+            ),
             (
                 CursorAuthorityError::IntegrityInvalid,
+                "stream_resync_required",
                 "cursor_integrity_invalid",
                 400,
             ),
@@ -54,13 +61,10 @@ mod cursor_error_tests {
             render_cursor_error(&mut response, error);
             assert_eq!(response.status_code.unwrap().as_u16(), status);
             let problem: arkret_wire::Problem = response.take_json().await.unwrap();
-            assert_eq!(
-                problem.error_code(),
-                arkret_wire::ErrorCode::from_wire(code)
-            );
-            if code == "cursor_invalid" {
-                assert!(!problem.extensions.contains_key("reason_code"));
-            }
+            assert_eq!(problem.status, status);
+            assert_eq!(problem.code(), code);
+            assert_eq!(problem.diagnostic_code(), reason);
+            assert!(problem.error_code().is_some());
         }
     }
 }

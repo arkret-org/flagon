@@ -57,6 +57,10 @@ CREATE INDEX directory_public_realm_display_name_trgm
         ((public_metadata->>'display_name') public.gin_trgm_ops)
     WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
 
+CREATE STATISTICS directory_public_realm_display_name_stats
+    ON ((public_metadata->>'display_name'))
+    FROM directory_public_realm_entries;
+
 CREATE TABLE admin_tokens (
     key_id TEXT PRIMARY KEY,
     secret BYTEA NOT NULL,

@@ -47,8 +47,10 @@ impl ApiErrorCode {
         StatusCode::BAD_REQUEST,
     );
     #[allow(non_upper_case_globals)]
-    pub const CursorExpired: Self =
-        Self::new(arkret_wire::ReasonCode::CURSOR_EXPIRED, StatusCode::GONE);
+    pub const CursorExpired: Self = Self::new(
+        arkret_wire::ReasonCode::CURSOR_EXPIRED,
+        StatusCode::CONFLICT,
+    );
     #[allow(non_upper_case_globals)]
     pub const CursorIntegrityInvalid: Self = Self::new(
         arkret_wire::ReasonCode::CURSOR_INTEGRITY_INVALID,
