@@ -25,7 +25,7 @@ use crate::state::AppState;
 pub(crate) const SUPPORTED_OPERATION_BUNDLES: &[&str] =
     &[arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1];
 pub(crate) fn supports_http_operation(operation: arkret_wire::ServiceOperationId) -> bool {
-    if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation {
+    if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation_id {
         return true;
     }
     SUPPORTED_OPERATION_BUNDLES
