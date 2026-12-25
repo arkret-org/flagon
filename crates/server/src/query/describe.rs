@@ -25,7 +25,7 @@ use crate::state::AppState;
 pub(crate) const SUPPORTED_OPERATION_BUNDLES: &[&str] =
     &[arkret_wire::OperationBundleDescriptor::DIRECTORY_SERVICE_PUBLIC_READ_V1];
 pub(crate) fn supports_http_operation(operation: arkret_wire::ServiceOperationId) -> bool {
-    if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation_id {
+    if operation == arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation {
         return true;
     }
     SUPPORTED_OPERATION_BUNDLES
@@ -136,13 +136,7 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
         )
         .expect("x_flagon_admin is a valid extension key");
 
-    let limits = ServerLimits {
-        extensions: BTreeMap::from([(
-            "query_per_ip_per_min".to_owned(),
-            json!(cfg.query_max_queries_per_ip_per_min),
-        )]),
-        ..ServerLimits::default()
-    };
+    let limits = ServerLimits::default();
 
     // `plaintext_visibility` advertises that the directory does NOT
     // surface plaintext message bodies — directory entries are
@@ -345,18 +339,17 @@ mod tests {
             plaintext_visibility: PlaintextVisibility::none(),
             receive_policy_constraints: None,
             verified_profiles: vec![VerifiedProfileEntry {
-                profile_id: "ak.profile.directory_service.v1".to_owned(),
+                profile: "ak.profile.directory_service.v1".to_owned(),
                 claim_kind: arkret_models_discovery::ConformanceVerifiedKind::ConformanceVerified,
-                verification_run_id: "test-run".to_owned(),
+                verification_run_handle: "test-run".to_owned(),
                 artifact_digest:
                     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                         .to_owned(),
                 artifact_ref: "file:///tmp/verified-profiles.json".to_owned(),
                 verifier_id: DidCoreId::new("ak:did_core:web:cotest.example").unwrap(),
-                signature: "eddsa-jcs-b64url:test-signature".to_owned(),
+                signature: "A".repeat(86),
                 verified_at: arkret_canonical::Timestamp::now(),
                 expires_at: None,
-                extra: Default::default(),
             }],
             interop_surfaces: Vec::new(),
             invite_addressing: None,
