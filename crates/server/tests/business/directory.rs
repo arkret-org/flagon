@@ -53,6 +53,13 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
             .len(),
         1
     );
+    let maximum = checked_json(
+        search(&service, json!({"query": "public", "limit": 100})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(maximum["realms"].as_array().unwrap().len(), 2);
+    assert_eq!(maximum["has_more"], false);
     let resolved = checked_json(resolve(&service, &realm(2)).await, StatusCode::OK).await?;
     assert_eq!(resolved["public_metadata"]["display_name"], "Alpha public");
     assert_eq!(resolved.as_object().unwrap().len(), 4);

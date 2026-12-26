@@ -110,7 +110,7 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     if !enforce_search_needle_rate_limit(res, &state, &needle).await {
         return;
     }
-    let limit = body.limit.unwrap_or(20).min(100) as i64;
+    let limit = i64::from(body.limit.unwrap_or(20));
     let filter_digest = match arkret_server::cursor_filter_digest(&serde_json::json!({
         "operation": arkret_wire::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
         "query": needle,
