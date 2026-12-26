@@ -32,6 +32,7 @@ arkret-canonical = { workspace = true, features = ["postgres"] }
 arkret-models-discovery.workspace = true
 arkret-models-identity.workspace = true
 arkret-server = { workspace = true, features = ["salvo"] }
+arkret-signatures.workspace = true
 arkret-wire.workspace = true
 flagon-contracts.workspace = true
 
@@ -54,6 +55,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+arkret-signatures = { workspace = true, features = ["signer"] }
 url.workspace = true
 arkret-wire = { workspace = true, features = ["test-support"] }
 

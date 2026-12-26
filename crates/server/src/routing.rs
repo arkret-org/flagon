@@ -14,6 +14,7 @@ use crate::state::AppState;
 
 #[cfg(feature = "openapi")]
 mod openapi;
+mod admission;
 
 #[handler]
 async fn sanitize_forwarding(req: &mut Request, depot: &mut Depot) {
@@ -94,9 +95,7 @@ fn admin_router() -> Router {
 }
 
 fn directory_router() -> Router {
-    // Query face — no transport signature required (search/resolve are
-    // read-only against the indexed view, and CORS / auth gating is
-    // handled per-handler where applicable).
+    // Public metadata reads require an authenticated calling service.
     let mut mounted = arkret_server::MountedOperationRegistry::default();
     let mut route = |method: &str, suffix: &'static str| {
         mounted
@@ -137,11 +136,14 @@ async fn operation_binding_middleware(
         return;
     }
 
-    if !arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        .is_some_and(query::describe::supports_http_operation)
-    {
+    let Some(operation) = arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+        .filter(|op| query::describe::supports_http_operation(*op)) else {
         ApiErrorCode::UnrecognizedEndpoint
             .render(res, "no advertised operation for this method and path");
+        ctrl.skip_rest();
+        return;
+    };
+    if !admission::admit(operation, req, depot, res).await {
         ctrl.skip_rest();
         return;
     }
@@ -524,6 +526,7 @@ mod tests {
                 version_id: "ver".into(),
             },
             trust_domain: "ak:trust_domain:local.test".into(),
+            reader_keys: Default::default(),
             database_url: "postgres://localhost/flagon".into(),
             cors_allow_origin: None,
             admin_token: None,

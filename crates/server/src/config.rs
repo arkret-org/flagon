@@ -125,6 +125,47 @@ fn relevant_environment() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Operator-verified current Directory reader keys, indexed by DID URL.
+#[derive(Clone, Debug, Default)]
+pub struct ReaderKeys(std::collections::BTreeMap<String, ReaderKey>);
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReaderKey {
+    pub source: DidCoreId,
+    pub domain: arkret_wire::TrustDomainId,
+    pub bytes: [u8; 32],
+}
+
+impl ReaderKeys {
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Pin {
+            verification_method: arkret_wire::DidUrl,
+            trust_domain: arkret_wire::TrustDomainId,
+            public_key: String,
+        }
+        let mut keys = Self::default();
+        for pin in serde_json::from_str::<Vec<Pin>>(raw)? {
+            let id = pin.verification_method.as_str();
+            let (did, _) = id.split_once('#').filter(|(_, f)| !f.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("reader method must identify a DID fragment"))?;
+            let source = project_did_to_core_id(&Did::new(did.to_owned())?)?;
+            let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(pin.public_key)?.try_into()
+                .map_err(|_| anyhow::anyhow!("invalid reader Ed25519 key length"))?;
+            arkret_signatures::http_signature::public_key_from_bytes(&bytes)?;
+            let key = ReaderKey { source, domain: pin.trust_domain, bytes };
+            anyhow::ensure!(keys.0.insert(id.to_owned(), key).is_none(), "duplicate reader method");
+        }
+        Ok(keys)
+    }
+
+    pub(crate) fn get(&self, method: &str) -> Option<&ReaderKey> {
+        self.0.get(method)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub bind: SocketAddr,
@@ -142,6 +183,7 @@ pub struct AppConfig {
     pub service_resolution: ResolutionCommitment,
     /// Typed trust domain advertised in `/directory/describe`.
     pub trust_domain: String,
+    pub reader_keys: ReaderKeys,
     pub database_url: String,
     pub cors_allow_origin: Option<String>,
     pub admin_token: Option<String>,
@@ -349,6 +391,7 @@ impl AppConfig {
             service_did,
             service_resolution,
             trust_domain,
+            reader_keys: ReaderKeys::parse(&env.get("FLAGON_READER_KEYS").unwrap_or_else(|_| "[]".into()))?,
             database_url,
             cors_allow_origin,
             admin_token,

@@ -223,6 +223,7 @@ mod tests {
                 version_id: "did-web-document-version-fixture".to_owned(),
             },
             trust_domain: "ak:trust_domain:local.test".to_owned(),
+            reader_keys: Default::default(),
             database_url: "postgres://localhost/flagon".to_owned(),
             cors_allow_origin: None,
             admin_token: None,
