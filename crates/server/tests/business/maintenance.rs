@@ -207,12 +207,18 @@ async fn private_index_maintenance(
         missing
     );
     assert!(!load_cli(url, &prior, true)?.status.success());
+    // This schema is private to the test. Seed an expired entry beyond the
+    // confirmation window alongside the recently expired, still fenced one.
+    super::directory::seed_realms(db).await?;
+    assert_eq!(index_count(db, &realm(4)).await?, 1);
     let purged = cli_json(index_cli(
         url,
         &["purge-expired", "--reason", "expired local entries"],
     )?)?;
-    assert!(purged["fenced"].as_u64().unwrap() >= 1);
-    assert!(purged["fenced"].as_u64().unwrap() + purged["deleted"].as_u64().unwrap() >= 2);
+    assert_eq!(purged["fenced"], 1);
+    assert_eq!(purged["deleted"], 1);
+    assert_eq!(index_count(db, &realm(4)).await?, 0);
+    assert_eq!(index_count(db, &realm(23)).await?, 1);
     let repeated = cli_json(index_cli(
         url,
         &["purge-expired", "--reason", "repeat purge"],

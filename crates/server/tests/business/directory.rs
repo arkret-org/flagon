@@ -19,14 +19,18 @@ pub(super) async fn seed_realms(db: &Db) -> Result<()> {
 async fn public_index(db: &Db, state: &AppState) -> Result<()> {
     seed_realms(db).await?;
     let service = server::service(state.clone());
-    let page = checked_json(search(&service, json!({"limit": 1})).await, StatusCode::OK).await?;
+    let page = checked_json(
+        search(&service, json!({"query": "public", "limit": 1})).await,
+        StatusCode::OK,
+    )
+    .await?;
     assert_eq!(page["realms"].as_array().unwrap().len(), 1);
     assert_eq!(page["has_more"], true);
     let cursor = page["next_cursor"].as_str().unwrap();
     let second = checked_json(
         search(
             &server::service(AppState::new(state.config().clone(), db.clone())?),
-            json!({"limit": 1, "cursor": cursor}),
+            json!({"query": "public", "limit": 1, "cursor": cursor}),
         )
         .await,
         StatusCode::OK,
@@ -56,9 +60,9 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         checked_json(resolve(&service, &id).await, StatusCode::NOT_FOUND).await?;
     }
     for invalid in [
-        json!({"limit": 0}),
+        json!({"query": "public", "limit": 0}),
         json!({"query": ""}),
-        json!({"limit": 101}),
+        json!({"query": "public", "limit": 101}),
         json!({"query": "x".repeat(129)}),
     ] {
         checked_json(
@@ -68,12 +72,16 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         .await?;
     }
     checked_json(
-        search(&service, json!({"limit": 2, "cursor": cursor})).await,
+        search(
+            &service,
+            json!({"query": "public", "limit": 2, "cursor": cursor}),
+        )
+        .await,
         StatusCode::BAD_REQUEST,
     )
     .await?;
     let malformed = checked_json(
-        search(&service, json!({"cursor": "tampered"})).await,
+        search(&service, json!({"query": "public", "cursor": "tampered"})).await,
         StatusCode::BAD_REQUEST,
     )
     .await?;
@@ -82,7 +90,7 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         problem.error_code(),
         Some(arkret_wire::ErrorCode::InvalidRequest)
     );
-    assert!(malformed.get("reason_code").is_none());
+    assert_eq!(problem.diagnostic_code(), "cursor_invalid");
     for path in ["realms/search", "realms/resolve"] {
         let response = TestClient::post(format!(
             "https://directory.test/_arkret/find/directory/{path}"
@@ -114,6 +122,15 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
         .execute(&mut *db.get().await?)
         .await?;
     }
+    let blank = checked_json(
+        search(&service, json!({"query": "   "})).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await?;
+    assert_eq!(
+        serde_json::from_value::<arkret_wire::Problem>(blank)?.code(),
+        "schema_violation"
+    );
     for (query, ids) in [
         ("%", vec![7, 9]),
         ("_", vec![7, 9, 10]),
@@ -125,7 +142,6 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
         ("  CAFé_100%  ", vec![7, 9]),
         ("a", vec![2, 3, 7, 8, 9, 10]),
         ("public", vec![2, 3]),
-        ("   ", vec![2, 3, 7, 8, 9, 10, 11]),
         ("_missing%", vec![]),
         ("\0", vec![]),
     ] {

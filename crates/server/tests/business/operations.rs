@@ -171,11 +171,9 @@ async fn surfaces(state: &AppState) -> Result<()> {
         #[cfg(not(feature = "openapi"))]
         {
             let body = checked_json(response, StatusCode::NOT_FOUND).await?;
-            assert!(
-                body["type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.ends_with("unrecognized_endpoint"))
-            );
+            assert_eq!(body["type"], "https://arkret.org/problems/not_found");
+            let problem: arkret_wire::Problem = serde_json::from_value(body)?;
+            assert_eq!(problem.diagnostic_code(), "unrecognized_endpoint");
         }
         #[cfg(feature = "openapi")]
         {
@@ -283,8 +281,12 @@ async fn query_limits(db: &Db, state: &AppState) -> Result<()> {
     cfg.query_max_queries_per_ip_per_min = 1;
     let limited = AppState::new(cfg.clone(), db.clone())?;
     let service = server::service(limited);
-    checked_json(search(&service, json!({})).await, StatusCode::OK).await?;
-    let response = search(&service, json!({})).await;
+    checked_json(
+        search(&service, json!({"query":"public"})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    let response = search(&service, json!({"query":"public"})).await;
     assert!(response.headers().contains_key("retry-after"));
     checked_json(response, StatusCode::TOO_MANY_REQUESTS).await?;
     cfg.query_max_queries_per_ip_per_min = 0;
