@@ -98,14 +98,14 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         Some(arkret_wire::ErrorCode::InvalidRequest)
     );
     assert_eq!(problem.diagnostic_code(), "cursor_invalid");
-    for path in ["realms/search", "realms/resolve"] {
-        let response = TestClient::post(format!(
-            "https://directory.test/_arkret/find/directory/{path}"
-        ))
-        .raw_json("{")
-        .send(&service)
-        .await;
-        checked_json(response, StatusCode::BAD_REQUEST).await?;
+    for action in ["search", "resolve"] {
+        let response = Signed::raw(action, "{".into(), jiff::Timestamp::now().as_second())
+            .request()
+            .send(&service)
+            .await;
+        let problem: arkret_wire::Problem =
+            serde_json::from_value(checked_json(response, StatusCode::UNAUTHORIZED).await?)?;
+        assert_eq!(problem.diagnostic_code(), "http_signature_invalid");
     }
     Ok(())
 }
@@ -206,6 +206,147 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
 #[tokio::test]
 async fn public_index_in_isolation() -> Result<()> {
     isolated(async |db, state, _url, _schema| public_index(db, state).await).await
+}
+
+async fn rejection(response: Response, status: StatusCode, selector: &str) -> Result<()> {
+    let problem: arkret_wire::Problem =
+        serde_json::from_value(checked_json(response, status).await?)?;
+    assert_eq!(problem.diagnostic_code(), selector);
+    Ok(())
+}
+
+#[tokio::test]
+async fn authenticate_before_parsing_and_claim_once_across_replicas() -> Result<()> {
+    isolated(async |db, state, _url, _schema| {
+        let service = server::service(state.clone());
+        let replica = server::service(AppState::new(state.config().clone(), db.clone())?);
+        let unauthorized = StatusCode::UNAUTHORIZED;
+        let unsigned = || {
+            TestClient::post("https://directory.test/_arkret/find/directory/realms/search")
+                .raw_json("{")
+        };
+        rejection(
+            unsigned().send(&service).await,
+            unauthorized,
+            "http_signature_required",
+        )
+        .await?;
+        rejection(
+            unsigned()
+                .add_header("content-encoding", "identity", true)
+                .send(&service)
+                .await,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_content_encoding",
+        )
+        .await?;
+        rejection(
+            unsigned()
+                .add_header("content-length", "8388609", true)
+                .send(&service)
+                .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+        )
+        .await?;
+        for path in ["_arkret/describe", "_arkret/find/directory/describe"] {
+            rejection(
+                TestClient::get(format!("https://directory.test/{path}"))
+                    .add_header("Source-Service-ID", "ak:did_core:web:reader.test", true)
+                    .send(&service)
+                    .await,
+                unauthorized,
+                "unauthenticated",
+            )
+            .await?;
+        }
+        let signed = Signed::new("search", json!({"query":"public"}));
+        for header in [
+            "X-Arkret-Unknown",
+            "Arkret-Unknown",
+            "Authorization",
+            "DPoP",
+            "Arkret-Managed-Device",
+        ] {
+            rejection(
+                signed
+                    .request()
+                    .add_header(header, "unregistered", true)
+                    .send(&service)
+                    .await,
+                unauthorized,
+                "unauthenticated",
+            )
+            .await?;
+        }
+        let expired = Signed::raw(
+            "search",
+            r#"{"query":"public"}"#.into(),
+            jiff::Timestamp::now().as_second() - 60,
+        );
+        rejection(
+            expired.request().send(&service).await,
+            unauthorized,
+            "signature_window_invalid",
+        )
+        .await?;
+        let mut untrusted = state.config().clone();
+        untrusted.reader_keys = Default::default();
+        let untrusted = server::service(AppState::new(untrusted, db.clone())?);
+        rejection(
+            signed.request().send(&untrusted).await,
+            unauthorized,
+            "http_signature_invalid",
+        )
+        .await?;
+        let tampered = r#"{"query":"tampered"}"#;
+        use arkret_signatures::http_signature::{ContentDigest, ContentDigestAlgorithm};
+        let digest = ContentDigest::compute(tampered.as_bytes(), ContentDigestAlgorithm::Sha256);
+        for request in [
+            signed.request().raw_json(tampered),
+            signed.request().raw_json(tampered).add_header(
+                "content-digest",
+                digest.wire_value,
+                true,
+            ),
+            signed
+                .request()
+                .add_header("Source-Service-ID", "ak:did_core:web:other.test", false),
+            signed.request().add_header(
+                "destination-service-id",
+                "ak:did_core:web:other.test",
+                true,
+            ),
+            signed
+                .request()
+                .add_header("idempotency-key", "uncovered", true),
+            signed
+                .request()
+                .add_header("source-trust-domain", "ak:trust_domain:other.test", true),
+        ] {
+            rejection(
+                request.send(&service).await,
+                unauthorized,
+                "http_signature_invalid",
+            )
+            .await?;
+        }
+        // None of the admission failures consumed this delivery nonce.
+        checked_json(signed.request().send(&service).await, StatusCode::OK).await?;
+        rejection(
+            signed.request().send(&replica).await,
+            unauthorized,
+            "http_signature_invalid",
+        )
+        .await?;
+        checked_json(
+            search(&replica, json!({"query":"public"})).await,
+            StatusCode::OK,
+        )
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

@@ -68,7 +68,12 @@ pub(super) async fn mint(
     }).await
 }
 
-pub(super) async fn admit(db: &Db, key: &str, max: u32) -> anyhow::Result<Option<Duration>> {
+pub(super) async fn admit(
+    db: &Db,
+    key: &str,
+    max: u32,
+    seconds: i64,
+) -> anyhow::Result<Option<Duration>> {
     let row = sql_query("WITH cleanup AS (
         DELETE FROM directory_query_limits WHERE bucket IN (
           SELECT bucket FROM directory_query_limits WHERE until_at <= statement_timestamp()
@@ -76,13 +81,13 @@ pub(super) async fn admit(db: &Db, key: &str, max: u32) -> anyhow::Result<Option
         )
     ), hit AS (
         INSERT INTO directory_query_limits(bucket,until_at,hits)
-        VALUES(sha256(convert_to(lower($1),'UTF8')), statement_timestamp()+interval '1 minute',1)
+        VALUES(sha256(convert_to(lower($1),'UTF8')), statement_timestamp()+$3::bigint*interval '1 second',1)
         ON CONFLICT (bucket) DO UPDATE SET
             hits=CASE WHEN directory_query_limits.until_at <= statement_timestamp() THEN 1 ELSE least(directory_query_limits.hits+1,$2+1) END,
             until_at=CASE WHEN directory_query_limits.until_at <= statement_timestamp() THEN excluded.until_at ELSE directory_query_limits.until_at END
         RETURNING hits,until_at
     ) SELECT CASE WHEN hits > $2 THEN greatest(1,ceil(extract(epoch FROM until_at-statement_timestamp())))::bigint ELSE 0 END AS n FROM hit")
-        .bind::<Text,_>(key).bind::<BigInt,_>(i64::from(max)).get_result::<Counter>(&mut *db.get().await?).await?;
+        .bind::<Text,_>(key).bind::<BigInt,_>(i64::from(max)).bind::<BigInt,_>(seconds).get_result::<Counter>(&mut *db.get().await?).await?;
     Ok((row.n > 0).then(|| Duration::from_secs(row.n as u64)))
 }
 

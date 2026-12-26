@@ -12,9 +12,9 @@ use crate::error::{ApiErrorCode, render_problem};
 use crate::query;
 use crate::state::AppState;
 
+mod admission;
 #[cfg(feature = "openapi")]
 mod openapi;
-mod admission;
 
 #[handler]
 async fn sanitize_forwarding(req: &mut Request, depot: &mut Depot) {
@@ -136,8 +136,10 @@ async fn operation_binding_middleware(
         return;
     }
 
-    let Some(operation) = arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
-        .filter(|op| query::describe::supports_http_operation(*op)) else {
+    let Some(operation) =
+        arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), req.uri().path())
+            .filter(|op| query::describe::supports_http_operation(*op))
+    else {
         ApiErrorCode::UnrecognizedEndpoint
             .render(res, "no advertised operation for this method and path");
         ctrl.skip_rest();

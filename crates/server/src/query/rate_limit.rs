@@ -121,7 +121,7 @@ fn source_stops_at_first_untrusted_peer_and_does_not_skip_invalid_hops() {
 }
 
 async fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
-    match super::shared::admit(state.db(), &key, max).await {
+    match super::shared::admit(state.db(), &key, max, 60).await {
         Ok(None) => true,
         Ok(Some(retry_after)) => {
             reject_rate_limited(res, retry_after, "query rate limited");
@@ -130,6 +130,24 @@ async fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> b
         Err(error) => {
             super::shared::unavailable(res, error);
             false
+        }
+    }
+}
+
+/// A separate one-hit namespace in the replica-shared atomic bucket store.
+/// Include both endpoints of the integer-second acceptance window.
+pub(crate) async fn claim_transport_nonce(
+    state: &AppState,
+    res: &mut Response,
+    digest: &str,
+) -> Option<bool> {
+    let seconds = 2 * arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS + 1;
+    let key = format!("directory-transport:{digest}");
+    match super::shared::admit(state.db(), &key, 1, seconds).await {
+        Ok(wait) => Some(wait.is_none()),
+        Err(error) => {
+            super::shared::unavailable(res, error);
+            None
         }
     }
 }

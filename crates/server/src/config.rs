@@ -149,14 +149,25 @@ impl ReaderKeys {
         let mut keys = Self::default();
         for pin in serde_json::from_str::<Vec<Pin>>(raw)? {
             let id = pin.verification_method.as_str();
-            let (did, _) = id.split_once('#').filter(|(_, f)| !f.is_empty())
+            let (did, _) = id
+                .split_once('#')
+                .filter(|(_, f)| !f.is_empty())
                 .ok_or_else(|| anyhow::anyhow!("reader method must identify a DID fragment"))?;
             let source = project_did_to_core_id(&Did::new(did.to_owned())?)?;
-            let bytes: [u8; 32] = URL_SAFE_NO_PAD.decode(pin.public_key)?.try_into()
+            let bytes: [u8; 32] = URL_SAFE_NO_PAD
+                .decode(pin.public_key)?
+                .try_into()
                 .map_err(|_| anyhow::anyhow!("invalid reader Ed25519 key length"))?;
             arkret_signatures::http_signature::public_key_from_bytes(&bytes)?;
-            let key = ReaderKey { source, domain: pin.trust_domain, bytes };
-            anyhow::ensure!(keys.0.insert(id.to_owned(), key).is_none(), "duplicate reader method");
+            let key = ReaderKey {
+                source,
+                domain: pin.trust_domain,
+                bytes,
+            };
+            anyhow::ensure!(
+                keys.0.insert(id.to_owned(), key).is_none(),
+                "duplicate reader method"
+            );
         }
         Ok(keys)
     }
@@ -391,7 +402,10 @@ impl AppConfig {
             service_did,
             service_resolution,
             trust_domain,
-            reader_keys: ReaderKeys::parse(&env.get("FLAGON_READER_KEYS").unwrap_or_else(|_| "[]".into()))?,
+            reader_keys: ReaderKeys::parse(
+                &env.get("FLAGON_READER_KEYS")
+                    .unwrap_or_else(|_| "[]".into()),
+            )?,
             database_url,
             cors_allow_origin,
             admin_token,

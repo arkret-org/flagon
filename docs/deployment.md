@@ -7,6 +7,18 @@ verified against the current governance contract.
 
 Set `DATABASE_URL`, `FLAGON_SERVICE_DID`, and the operator-verified
 `FLAGON_SERVICE_METHOD_HISTORY_HEAD` and `FLAGON_SERVICE_VERSION_ID`.
+Set `FLAGON_PUBLIC_BASE_URL` to the external origin, such as
+`https://directory.example.org`. The TLS proxy must preserve the original
+authority, request target and body. Only describe operations are anonymous.
+Realm search and resolve require fresh service-to-service HTTP signatures.
+Set `FLAGON_READER_KEYS` to a JSON array of operator-verified current reader
+keys. Every entry has exactly three strings. `verification_method` is the
+service DID URL with a key fragment, `trust_domain` is its Arkret trust domain
+ID, and `public_key` is the unpadded base64url encoding of the corresponding
+32-byte Ed25519 public key. Verify authority and key status outside Flagon
+before deployment. Replace revoked or rotated pins on every replica before
+resuming service. An empty or absent list denies all signed reads. Replicas
+must share the same PostgreSQL database and schema for replay protection.
 Production should set `FLAGON_TRUST_DOMAIN` explicitly and
 `FLAGON_DEVELOPMENT_MODE=false`. See `.env.example` for the supported
 listener, CORS, connection-pool, and Realm query-rate-limit knobs. The

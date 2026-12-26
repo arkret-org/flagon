@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use server::audit::{self, ActorIdentity, AuditEventKind, DirectoryResourceKindDb};
 use server::{AppConfig, AppState, Db};
 use sha2::Sha256;
+#[path = "support/reader.rs"]
+mod reader;
+use reader::Signed;
 
 fn config(database_url: &str) -> AppConfig {
     AppConfig {
@@ -30,6 +33,7 @@ fn config(database_url: &str) -> AppConfig {
             version_id: "verified-method-version".into(),
         },
         trust_domain: "ak:trust_domain:local.test".into(),
+        reader_keys: server::config::ReaderKeys::parse(&reader::pins()).unwrap(),
         database_url: database_url.into(),
         cors_allow_origin: Some("https://admin.test".into()),
         admin_token: Some("local-test-operator".into()),
@@ -80,15 +84,12 @@ async fn reset_audit_fixture(db: &Db, statement: &str) -> Result<()> {
 }
 
 async fn search(service: &Service, body: Value) -> Response {
-    TestClient::post("https://directory.test/_arkret/find/directory/realms/search")
-        .json(&body)
-        .send(service)
-        .await
+    Signed::new("search", body).request().send(service).await
 }
 
 async fn resolve(service: &Service, realm_id: &str) -> Response {
-    TestClient::post("https://directory.test/_arkret/find/directory/realms/resolve")
-        .json(&json!({"realm_id": realm_id}))
+    Signed::new("resolve", json!({"realm_id": realm_id}))
+        .request()
         .send(service)
         .await
 }

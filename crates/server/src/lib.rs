@@ -15,6 +15,9 @@ pub mod index_maintenance;
 pub mod middleware;
 pub mod observability;
 pub mod query;
+#[cfg(test)]
+#[path = "../tests/support/reader.rs"]
+mod reader;
 pub mod routing;
 pub mod schema;
 pub mod state;

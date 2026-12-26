@@ -15,9 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::error::ApiErrorCode;
-use crate::query::rate_limit::{
-    enforce_query_rate_limit, enforce_resolve_rate_limit, enforce_search_needle_rate_limit,
-};
+use crate::query::rate_limit::{enforce_resolve_rate_limit, enforce_search_needle_rate_limit};
 use crate::state::AppState;
 
 #[allow(
@@ -87,9 +85,6 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
     let _query_timer = state.metrics().query_timer("search-realms");
-    if !enforce_query_rate_limit(req, res, &state).await {
-        return;
-    }
     let body: DirectorySearchRealmsRequestBody = match req.parse_json().await {
         Ok(body) => body,
         Err(error) => {
@@ -261,9 +256,6 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
     let _query_timer = state.metrics().query_timer("resolve-realm");
-    if !enforce_query_rate_limit(req, res, &state).await {
-        return;
-    }
     let body: DirectoryResolveRealmRequestBody = match req.parse_json().await {
         Ok(body) => body,
         Err(error) => {
@@ -383,10 +375,13 @@ mod tests {
         assert!(load_search_rows(&db, "", "x", 10).await?.is_empty());
         assert!(load_realm_row(&db, &realm_id).await?.is_none());
 
-        use salvo::test::{ResponseExt, TestClient};
+        use crate::reader::{Signed, pins};
+        use salvo::test::ResponseExt;
 
         use crate::config::{AppConfig, Settings};
         let mut settings = Settings::default();
+        settings.set("FLAGON_READER_KEYS", &pins());
+        settings.set("FLAGON_PUBLIC_BASE_URL", "https://directory.test");
         for (key, value) in [
             ("FLAGON_SERVICE_DID", "did:web:directory.test"),
             ("FLAGON_SERVICE_METHOD_HISTORY_HEAD", "verified-head"),
@@ -400,10 +395,9 @@ mod tests {
         }
         let state = AppState::new(AppConfig::from_settings(&settings)?, db)?;
         let service = crate::routing::service(state);
-        let url = "http://local/_arkret/find/directory/realms/search";
         for literal in ["", "   ", "\u{3000}\u{a0}"] {
-            let mut response = TestClient::post(url)
-                .json(&json!({"query":literal}))
+            let mut response = Signed::new("search", json!({"query":literal}))
+                .request()
                 .send(&service)
                 .await;
             assert_eq!(response.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
@@ -416,8 +410,8 @@ mod tests {
             AppConfig::from_settings(&settings)?,
             crate::db::Db::connect(&database_url)?,
         )?);
-        let mut response = TestClient::post(url)
-            .json(&json!({"query":"\u{754c}"}))
+        let mut response = Signed::new("search", json!({"query":"\u{754c}"}))
+            .request()
             .send(&single)
             .await;
         assert_eq!(
@@ -431,12 +425,22 @@ mod tests {
         // Use a distinct rate-limit bucket on each coverage rerun.
         let literal = format!("e\u{301}{}", arkret_wire::new_prefixed_uuid7("ak:request:"));
         let equivalent = arkret_canonical::to_nfc(&literal);
+        // Non-NFC signed JSON is rejected before the normalized query-rate bucket.
+        let rejected = Signed::raw(
+            "search",
+            json!({"query":literal}).to_string(),
+            jiff::Timestamp::now().as_second(),
+        )
+        .request()
+        .send(&service)
+        .await;
+        assert_eq!(rejected.status_code, Some(StatusCode::UNAUTHORIZED));
         for (query, expected) in [
-            (literal, StatusCode::OK),
+            (equivalent.clone(), StatusCode::OK),
             (format!(" {equivalent} "), StatusCode::TOO_MANY_REQUESTS),
         ] {
-            let res = TestClient::post(url)
-                .json(&json!({"query":query}))
+            let res = Signed::new("search", json!({"query":query}))
+                .request()
                 .send(&service)
                 .await;
             assert_eq!(res.status_code.unwrap_or(StatusCode::OK), expected);
