@@ -87,6 +87,10 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let _query_timer = state.metrics().query_timer("search-realms");
     let body: DirectorySearchRealmsRequestBody = match req.parse_json().await {
         Ok(body) => body,
+        Err(salvo::http::ParseError::SerdeJson(error)) if error.is_data() => {
+            ApiErrorCode::SchemaViolation.render(res, "invalid directory request fields");
+            return;
+        }
         Err(error) => {
             ApiErrorCode::JsonInvalid.render(res, format!("malformed search body: {error}"));
             return;
@@ -241,6 +245,7 @@ async fn load_search_rows(
         responses(
             (status_code = 200, body = PublicRealmDirectoryEntry),
             (status_code = 400, description = "Malformed resolve request"),
+            (status_code = 422, description = "Invalid resolve fields"),
             (status_code = 404, description = "Not found or intentionally blinded"),
             (status_code = 429, description = "Rate limited")
         )
@@ -258,6 +263,10 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let _query_timer = state.metrics().query_timer("resolve-realm");
     let body: DirectoryResolveRealmRequestBody = match req.parse_json().await {
         Ok(body) => body,
+        Err(salvo::http::ParseError::SerdeJson(error)) if error.is_data() => {
+            ApiErrorCode::SchemaViolation.render(res, "invalid directory request fields");
+            return;
+        }
         Err(error) => {
             ApiErrorCode::JsonInvalid.render(res, format!("malformed resolve body: {error}"));
             return;
@@ -375,10 +384,10 @@ mod tests {
         assert!(load_search_rows(&db, "", "x", 10).await?.is_empty());
         assert!(load_realm_row(&db, &realm_id).await?.is_none());
 
-        use crate::reader::{Signed, pins};
         use salvo::test::ResponseExt;
 
         use crate::config::{AppConfig, Settings};
+        use crate::reader::{Signed, pins};
         let mut settings = Settings::default();
         settings.set("FLAGON_READER_KEYS", &pins());
         settings.set("FLAGON_PUBLIC_BASE_URL", "https://directory.test");

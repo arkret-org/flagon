@@ -326,3 +326,52 @@ async fn private_index_maintenance_in_isolation() -> Result<()> {
     isolated(async |db, state, url, schema| private_index_maintenance(db, state, url, schema).await)
         .await
 }
+
+#[tokio::test]
+async fn invalid_locator_never_reaches_the_public_directory() -> Result<()> {
+    isolated(async |db, state, url, _| verify_locator_rejection(db, state, url).await).await
+}
+
+async fn verify_locator_rejection(db: &Db, state: &AppState, url: &str) -> Result<()> {
+    let service = server::service(state.clone());
+    let before = audit::verify_chain(db).await?.checked_rows;
+    let mut invalid = confirmation(41, "InvalidLocator");
+    invalid["public_metadata"]["public_locator"] = json!("https://user@invalid.example");
+    assert!(!load_cli(url, &invalid, true)?.status.success());
+    assert_eq!(index_count(db, &realm(41)).await?, 0);
+    assert_eq!(audit::verify_chain(db).await?.checked_rows, before);
+
+    // Public requests accept selectors only. Directory metadata is maintained locally.
+    for (op, body) in [
+        (
+            "search",
+            json!({"query":"InvalidLocator","public_locator":"http://invalid.example"}),
+        ),
+        (
+            "resolve",
+            json!({"realm_id":realm(41),"public_locator":"http://invalid.example"}),
+        ),
+    ] {
+        let response = Signed::new(op, body).request().send(&service).await;
+        let problem = checked_json(response, StatusCode::UNPROCESSABLE_ENTITY).await?;
+        assert_eq!(
+            serde_json::from_value::<arkret_wire::Problem>(problem)?.code(),
+            "schema_violation"
+        );
+    }
+
+    sql(db, &format!(
+        r#"INSERT INTO directory_public_realm_entries
+            (realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at)
+            VALUES ('{}','{{"display_name":"InvalidLocator","public_locator":"http://invalid.example"}}',
+            now(),now()+interval '1 hour',now())"#, realm(41)
+    )).await?;
+    for response in [
+        search(&service, json!({"query":"InvalidLocator"})).await,
+        resolve(&service, &realm(41)).await,
+    ] {
+        let error = checked_json(response, StatusCode::INTERNAL_SERVER_ERROR).await?;
+        assert!(!error.to_string().contains("invalid.example"));
+    }
+    Ok(())
+}
