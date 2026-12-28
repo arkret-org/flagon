@@ -78,7 +78,7 @@ impl ApiErrorCode {
         arkret_wire::ErrorCode::INTERNAL_ERROR,
         StatusCode::INTERNAL_SERVER_ERROR,
     );
-    #[allow(non_upper_case_globals)]
+
     pub fn wire_code(self) -> &'static str {
         self.code
     }

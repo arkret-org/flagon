@@ -1,4 +1,31 @@
+use diesel_async::AsyncConnection;
+
 use super::*;
+
+async fn append_fixture(
+    db: &Db,
+    kind: AuditEventKind,
+    resource_kind: Option<DirectoryResourceKindDb>,
+    resource_id: Option<&str>,
+    actor_id: Option<&str>,
+    detail: Value,
+    identity: ActorIdentity<'_>,
+) -> Result<()> {
+    let mut conn = db.get().await?;
+    conn.transaction::<_, anyhow::Error, _>(async move |conn| {
+        audit::record_on_connection(
+            conn,
+            kind,
+            resource_kind,
+            resource_id,
+            actor_id,
+            detail,
+            identity,
+        )
+        .await
+    })
+    .await
+}
 
 async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
     let service = server::service(state.clone());
@@ -38,7 +65,7 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
     assert_eq!(ids(&second), [3, 2]);
     let end = page("before", second["next_before"].as_str().unwrap(), 2).await?;
     assert_eq!(ids(&end), [1]);
-    assert!(end["next_before"].is_null());
+    assert_eq!(end.get("next_before"), Some(&Value::Null));
     assert_eq!(end["has_more"], false);
     let fresh = page("after", first["next_after"].as_str().unwrap(), 2).await?;
     assert_eq!(ids(&fresh), [6]);
@@ -71,13 +98,14 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
 
 async fn chain_batch_boundaries(db: &Db) -> Result<()> {
     let append = async || {
-        audit::record(
+        append_fixture(
             db,
             AuditEventKind::ExpiryPurged,
             None,
             None,
             None,
             json!({"reason":"x".repeat(4096)}),
+            ActorIdentity::default(),
         )
         .await
     };
@@ -124,16 +152,17 @@ async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
     let empty = audit::verify_chain(db).await?;
     assert!(empty.ok);
     assert_eq!(empty.checked_rows, 0);
-    audit::record(
+    append_fixture(
         db,
         AuditEventKind::AdminResourceUpserted,
         None,
         None,
         None,
         json!({"reason":"historical"}),
+        ActorIdentity::default(),
     )
     .await?;
-    audit::record_with_identity(
+    append_fixture(
         db,
         AuditEventKind::AdminResourceDeleted,
         Some(DirectoryResourceKindDb::Realm),
@@ -152,13 +181,14 @@ async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
     assert_eq!(valid.chain_rows, 2);
     assert_eq!(valid.head_digest.as_ref().unwrap().len(), 64);
     assert!(
-        audit::record(
+        append_fixture(
             db,
             AuditEventKind::ExpiryPurged,
             None,
             None,
             Some("not-a-principal"),
-            json!({})
+            json!({}),
+            ActorIdentity::default(),
         )
         .await
         .is_err()
@@ -244,13 +274,14 @@ async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
     for has_valid_row in [false, true] {
         reset_audit_fixture(db, "TRUNCATE directory_audit RESTART IDENTITY").await?;
         if has_valid_row {
-            audit::record(
+            append_fixture(
                 db,
                 AuditEventKind::ExpiryPurged,
                 None,
                 None,
                 None,
                 json!({}),
+                ActorIdentity::default(),
             )
             .await?;
         }

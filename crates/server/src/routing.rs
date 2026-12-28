@@ -336,7 +336,8 @@ fn flagon_hardening_status(cfg: &crate::config::AppConfig) -> serde_json::Value 
     // TLS is terminated outside this process; a read-only Directory cannot
     // infer the reverse proxy's posture from retired ingest configuration.
     let tls_enabled = false;
-    let csp_header_configured = cfg.cors_allow_origin.is_some();
+    // A CORS allowlist does not install a Content-Security-Policy header.
+    let csp_header_configured = false;
     let cors_strict = match cfg.cors_allow_origin.as_deref() {
         None => true,
         Some(value) => !value.trim().split(',').any(|origin| origin.trim() == "*"),
@@ -356,11 +357,7 @@ fn flagon_hardening_status(cfg: &crate::config::AppConfig) -> serde_json::Value 
     let rate_limit_enabled = cfg.query_max_queries_per_ip_per_min > 0;
     // No read-only request path performs outbound network resolution.
     let egress_private_networks_blocked = true;
-    let provider_credential_rotation = if secret_manager_in_use {
-        "manual".to_owned()
-    } else {
-        "none".to_owned()
-    };
+    let provider_credential_rotation = "none";
 
     let checks: Vec<(&str, bool)> = vec![
         ("development_mode_disabled", !development_mode),

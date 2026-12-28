@@ -7,7 +7,7 @@
 //! A.8.5 — every row carries a SHA-256 chained digest computed over the
 //! canonical row plus the previous row's digest, so a tamper of any
 //! historical row breaks the subsequent chain. The PostgreSQL trigger
-//! `directory_audit_block_update` makes that statically observable: the
+//! `directory_audit_append_only` makes that statically observable: the
 //! database itself refuses `UPDATE`s on this table.
 
 use arkret_canonical::Timestamp;
@@ -117,63 +117,6 @@ pub struct ActorIdentity<'a> {
     pub asserted_operator_localpart: Option<&'a str>,
 }
 
-/// Convenience wrapper for callers that do not have separate
-/// authentication metadata. The chained-digest write goes through
-/// `record_with_identity`.
-pub async fn record(
-    db: &Db,
-    kind: AuditEventKind,
-    resource_kind: Option<DirectoryResourceKindDb>,
-    resource_id: Option<&str>,
-    actor_id: Option<&str>,
-    detail: JsonValue,
-) -> anyhow::Result<()> {
-    record_with_identity(
-        db,
-        kind,
-        resource_kind,
-        resource_id,
-        actor_id,
-        detail,
-        ActorIdentity {
-            authentication_method: None,
-            authenticated_credential_id: None,
-            asserted_operator_localpart: None,
-        },
-    )
-    .await
-}
-
-/// Chained-digest audit write. Reads the previous `audit_digest` from
-/// the most-recent row (absent only before the first row), computes
-/// `sha256(canonical(row) || prev_digest)`, and inserts. A fixed
-/// PostgreSQL advisory transaction lock serializes concurrent audit writers
-/// before the prev-digest read, so READ COMMITTED cannot fork the chain.
-pub async fn record_with_identity(
-    db: &Db,
-    kind: AuditEventKind,
-    resource_kind: Option<DirectoryResourceKindDb>,
-    resource_id: Option<&str>,
-    actor_id: Option<&str>,
-    detail: JsonValue,
-    identity: ActorIdentity<'_>,
-) -> anyhow::Result<()> {
-    let mut conn = db.get().await?;
-    conn.transaction::<_, anyhow::Error, _>(async move |conn| {
-        record_on_connection(
-            conn,
-            kind,
-            resource_kind,
-            resource_id,
-            actor_id,
-            detail,
-            identity,
-        )
-        .await
-    })
-    .await
-}
-
 /// A shared lock order for local index mutations and their chained audit.
 pub(crate) async fn lock_chain(conn: &mut AsyncPgConnection) -> anyhow::Result<()> {
     diesel::sql_query("SELECT pg_advisory_xact_lock(1952805748, 1635018092)")
@@ -183,7 +126,7 @@ pub(crate) async fn lock_chain(conn: &mut AsyncPgConnection) -> anyhow::Result<(
 }
 
 /// Append within the caller's transaction so index state and audit cannot diverge.
-pub(crate) async fn record_on_connection(
+pub async fn record_on_connection(
     conn: &mut AsyncPgConnection,
     kind: AuditEventKind,
     resource_kind: Option<DirectoryResourceKindDb>,

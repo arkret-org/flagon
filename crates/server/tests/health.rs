@@ -36,6 +36,7 @@ fn config_rejects_missing_resolution_commitment_even_in_development() {
             "did-web-document-version-fixture",
         );
     }
+    server::AppConfig::from_settings(&env).expect("complete commitment must be accepted");
 }
 
 #[test]
@@ -69,15 +70,10 @@ fn config_builds_with_minimal_state() {
     );
 }
 
-/// T8.3 — `/health` returns a JSON body with a `hardening` block.
-/// We can't easily hit the Salvo handler without a Postgres-backed
-/// `Db`, so instead exercise the pure-config status helper through
-/// the public `service` constructor by serializing the config and
-/// checking the hardening function via `serde_json::to_string` on a
-/// representative `AppConfig`. The shape check (presence + score
-/// bounds) is what matters for the operator health contract.
-#[test]
-fn hardening_status_shape_matches_cross_service_contract() {
+#[tokio::test]
+async fn cors_configuration_does_not_claim_a_csp_header() {
+    use salvo::test::{ResponseExt, TestClient};
+
     let mut env = server::config::Settings::default();
 
     {
@@ -95,10 +91,6 @@ fn hardening_status_shape_matches_cross_service_contract() {
         env.set("FLAGON_DEVELOPMENT_MODE", "true");
     }
     let config = server::AppConfig::from_settings(&env).expect("config builds");
-    // The hardening status function is exercised via the `/health`
-    // route, but we can sanity check the contract here:
-    // development_mode true and no admin token => low score
-    // with several warnings.
     assert!(config.development_mode);
     assert!(config.admin_token.is_none());
 
@@ -112,5 +104,26 @@ fn hardening_status_shape_matches_cross_service_contract() {
     let prod_config = server::AppConfig::from_settings(&env).expect("prod config builds");
     assert!(!prod_config.development_mode);
     assert!(prod_config.admin_token.is_none());
-    assert!(prod_config.cors_allow_origin.is_some());
+    let db = server::Db::connect(&prod_config.database_url).unwrap();
+    let service = server::service(server::AppState::new(prod_config, db).unwrap());
+    let mut response = TestClient::get("https://directory.test/health")
+        .add_header("Origin", "https://app.example.com", true)
+        .send(&service)
+        .await;
+    assert_eq!(
+        response.headers()["access-control-allow-origin"],
+        "https://app.example.com"
+    );
+    assert!(!response.headers().contains_key("content-security-policy"));
+    let body: serde_json::Value = response.take_json().await.unwrap();
+    let status = &body["hardening"];
+    assert_eq!(status["csp_header_configured"], false);
+    assert_eq!(status["provider_credential_rotation"], "none");
+    assert!(
+        status["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning == "csp_header_configured")
+    );
 }

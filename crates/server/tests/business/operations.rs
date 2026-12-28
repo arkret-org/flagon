@@ -139,6 +139,22 @@ async fn surfaces(state: &AppState) -> Result<()> {
         )
         .await?;
     }
+    let unguarded = Service::new(
+        Router::new()
+            .hoop(salvo::affix_state::inject(state.clone()))
+            .push(Router::with_path("audit").get(server::query::admin::audit_feed))
+            .push(Router::with_path("verify").get(server::query::admin::audit_chain_verify)),
+    );
+    for path in ["audit", "verify"] {
+        checked_json(
+            TestClient::get(format!("https://local/{path}"))
+                .bearer_auth("local-test-operator")
+                .send(&unguarded)
+                .await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+    }
     let service = server::service(state.clone());
     for path in ["health", "healthz", "readyz"] {
         assert_eq!(

@@ -41,7 +41,7 @@ async fn public_index(db: &Db, state: &AppState) -> Result<()> {
         page["realms"][0]["realm_id"],
         second["realms"][0]["realm_id"]
     );
-    assert!(second["next_cursor"].is_null());
+    assert!(second.get("next_cursor").is_none());
     assert_eq!(
         checked_json(
             search(&service, json!({"query":"Alpha"})).await,

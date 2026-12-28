@@ -8,9 +8,10 @@ use salvo::prelude::*;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
-use super::{parse_since, require_admin};
+use super::parse_since;
 use crate::audit::{AuditEventKind, DirectoryResourceKindDb};
 use crate::error::ApiErrorCode;
+use crate::middleware::admin_auth::AdminCredential;
 use crate::state::AppState;
 
 const DEFAULT_AUDIT_LIMIT: i64 = 100;
@@ -93,8 +94,8 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
         }
     };
 
-    if let Err(error) = require_admin(req, &state).await {
-        error.render(res, "admin bearer token required");
+    if depot.get_typed::<AdminCredential>().is_err() {
+        ApiErrorCode::Unauthenticated.render(res, "admin bearer token required");
         return;
     }
 
@@ -167,7 +168,7 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
     )
 )]
 #[cfg_attr(not(feature = "openapi"), handler)]
-pub async fn audit_chain_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+pub async fn audit_chain_verify(depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(s) => s.clone(),
         Err(_) => {
@@ -176,8 +177,8 @@ pub async fn audit_chain_verify(req: &mut Request, depot: &mut Depot, res: &mut 
         }
     };
 
-    if let Err(error) = require_admin(req, &state).await {
-        error.render(res, "admin bearer token required");
+    if depot.get_typed::<AdminCredential>().is_err() {
+        ApiErrorCode::Unauthenticated.render(res, "admin bearer token required");
         return;
     }
 

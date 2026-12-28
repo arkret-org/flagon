@@ -225,9 +225,14 @@ impl Handler for AdminAuthHoop {
             }
         };
 
-        if let Err(error) = verify_admin_credential(req, &state).await {
-            error.render(res, "admin bearer token required");
-            ctrl.skip_rest();
+        match verify_admin_credential(req, &state).await {
+            Ok(credential) => {
+                depot.insert_typed(credential);
+            }
+            Err(error) => {
+                error.render(res, "admin bearer token required");
+                ctrl.skip_rest();
+            }
         }
     }
 }
