@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-EXPECTED = {"glory": "0.13.0", "sapid": "0.13.0"}
+EXPECTED = {"glory": "0.14.2", "sapid": "0.14.0"}
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
