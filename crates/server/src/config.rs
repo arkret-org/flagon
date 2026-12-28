@@ -103,10 +103,10 @@ fn is_allowed_config_key(key: &str) -> bool {
 pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] = ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
 pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
-    "ak.profile.high_security_organization.v1",
-    "ak.profile.sovereign_deployment.v1",
-    "ak.profile.sovereign_enclave.v1",
-    "ak.profile.isolated_sovereign_network.v1",
+    arkret_wire::ProfileId::HIGH_SECURITY_ORGANIZATION_V1,
+    arkret_wire::ProfileId::SOVEREIGN_DEPLOYMENT_V1,
+    arkret_wire::ProfileId::SOVEREIGN_ENCLAVE_V1,
+    arkret_wire::ProfileId::ISOLATED_SOVEREIGN_NETWORK_V1,
 ];
 
 pub fn is_valid_pq_tls_probe_value(value: &str) -> bool {
@@ -138,7 +138,8 @@ pub(crate) struct ReaderKey {
 
 impl ReaderKeys {
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
-        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Pin {
