@@ -194,7 +194,7 @@ async fn verify_with_budget(
             diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 .execute(&mut *conn)
                 .await?;
-            verify_snapshot(conn).await
+            verify_snapshot(conn, deadline).await
         }),
     )
     .await;
@@ -207,6 +207,7 @@ async fn verify_with_budget(
 
 async fn verify_snapshot(
     conn: &mut AsyncPgConnection,
+    deadline: tokio::time::Instant,
 ) -> anyhow::Result<AuditChainVerificationVerdict> {
     use directory_audit::audit_id;
     let (checked_rows, end): (i64, Option<i64>) = directory_audit::table
@@ -246,6 +247,11 @@ async fn verify_snapshot(
 
         anyhow::ensure!(!rows.is_empty(), "audit snapshot ended prematurely");
         for row in rows {
+            // CPU work inside a ready batch does not yield to timeout_at.
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "audit verification deadline exceeded"
+            );
             let actual_digest = &row.audit_digest;
             if first_audit_id.is_none() {
                 if row.prev_digest.is_some() {
@@ -322,6 +328,11 @@ async fn verify_snapshot(
             break;
         }
     }
+    anyhow::ensure!(chain_rows == checked_rows, "incomplete audit snapshot");
+    anyhow::ensure!(
+        tokio::time::Instant::now() < deadline,
+        "audit verification deadline exceeded"
+    );
     Ok(AuditChainVerificationVerdict {
         ok: true,
         checked_rows,
@@ -417,5 +428,44 @@ async fn audit_deadline_includes_checkout_and_releases_capacity() -> anyhow::Res
     assert!(error.is::<tokio::time::error::Elapsed>());
     drop(held);
     assert!(db.get().await.is_ok());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn audit_deadline_discards_an_interrupted_transaction() -> anyhow::Result<()> {
+    let url = std::env::var("FLAGON_TEST_DATABASE_URL")?;
+    let db = Db::connect_with(
+        &url,
+        &crate::config::DbPoolConfig {
+            max_size: 1,
+            ..Default::default()
+        },
+    )?;
+    // Shadow the audit relation in this session only. The first aggregate
+    // must still be waiting when the whole-scan budget expires.
+    diesel::sql_query(
+        "CREATE TEMP VIEW directory_audit AS SELECT 1::bigint AS audit_id FROM pg_sleep(5)",
+    )
+    .execute(&mut *db.get().await?)
+    .await?;
+    let error = verify_with_budget(&db, std::time::Duration::from_millis(250))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("audit verification deadline exceeded"),
+        "{error}"
+    );
+    diesel::sql_query(
+        "DO $$ BEGIN
+        IF to_regclass('pg_temp.directory_audit') IS NOT NULL THEN
+            RAISE EXCEPTION 'interrupted connection returned to pool';
+        END IF;
+    END $$",
+    )
+    .execute(&mut *db.get().await?)
+    .await?;
     Ok(())
 }

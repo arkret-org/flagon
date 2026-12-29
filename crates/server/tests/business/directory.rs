@@ -470,6 +470,26 @@ async fn check_capacity(db: &Db, state: &AppState) -> Result<()> {
         StatusCode::OK,
     )
     .await?;
+    let next_page = json!({"query":"public","limit":1,"cursor":page["next_cursor"]});
+    let original =
+        arkret_server::CursorAuthority::decode_stream(page["next_cursor"].as_str().unwrap())?;
+    for corrupt in ["expires_ms=0", "reader='other'"] {
+        sql(db, &format!("UPDATE directory_cursors SET {corrupt}")).await?;
+        rejection(
+            search(&service, next_page.clone()).await,
+            StatusCode::BAD_REQUEST,
+            "cursor_integrity_invalid",
+        )
+        .await?;
+        sql(
+            db,
+            &format!(
+                "UPDATE directory_cursors SET reader='ak:did_core:web:reader.test', expires_ms={}",
+                original.expires_at.as_millisecond()
+            ),
+        )
+        .await?;
+    }
     sql(db,"INSERT INTO directory_cursors SELECT i::text, (extract(epoch FROM now())*1000)::bigint+45000,
             'ak:did_core:web:reader.test','{}'::jsonb FROM generate_series(1,2047) i").await?;
     let full = search(&service, json!({"query":"public","limit":1})).await;
@@ -505,4 +525,55 @@ async fn check_capacity(db: &Db, state: &AppState) -> Result<()> {
 #[tokio::test]
 async fn capacity_uses_earliest_expiry_and_preserves_live_handles() -> Result<()> {
     isolated(async |db, state, _, _| check_capacity(db, state).await).await
+}
+
+#[tokio::test]
+async fn withdrawal_during_issuance_rechecks_the_page_and_lookahead() -> Result<()> {
+    use diesel_async::AsyncConnection;
+    isolated(async |db, state, _, _| {
+        seed_realms(db).await?;
+        let service = server::service(state.clone());
+        let mut writer = db.get().await?;
+        for (withdrawn, survivor) in [(3, 2), (2, 3)] {
+            let ready = tokio::sync::Notify::new();
+            let change = writer.transaction::<_, anyhow::Error, _>(async |conn| {
+                diesel::sql_query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))")
+                    .execute(conn).await?;
+                ready.notify_one();
+                // Wait for this page to finish reading the two candidates before
+                // withdrawing one. Observe our own lock rather than sleeping.
+                diesel::sql_query(
+                    "DO $$ BEGIN
+                        FOR attempt IN 1..300 LOOP
+                            EXIT WHEN EXISTS (
+                                SELECT FROM pg_locks held JOIN pg_locks waiter
+                                USING (locktype, database, classid, objid, objsubid)
+                                WHERE held.pid=pg_backend_pid() AND held.locktype='advisory'
+                                  AND held.granted AND NOT waiter.granted
+                            );
+                            IF attempt=300 THEN RAISE EXCEPTION 'cursor issuer never queued'; END IF;
+                            PERFORM pg_sleep(0.01);
+                        END LOOP;
+                    END $$",
+                ).execute(conn).await?;
+                diesel::sql_query("UPDATE directory_public_realm_entries SET confirmed_public_at=NULL,
+                    public_metadata=NULL, removed_at=now() WHERE realm_id=$1")
+                    .bind::<diesel::sql_types::Text,_>(realm(withdrawn))
+                    .execute(conn).await?;
+                Ok(())
+            });
+            let ((), response) = tokio::try_join!(change, async {
+                ready.notified().await;
+                Ok(search(&service, json!({"query":"public","limit":1})).await)
+            })?;
+            let page = checked_json(response, StatusCode::OK).await?;
+            assert_eq!(page["realms"][0]["realm_id"], realm(survivor));
+            assert_eq!(page["has_more"], false);
+            assert!(page.get("next_cursor").is_none());
+            sql(db,"DO $$ BEGIN IF EXISTS (SELECT FROM directory_cursors) THEN RAISE EXCEPTION 'unexpected cursor'; END IF; END $$").await?;
+            sql(db,"DELETE FROM directory_public_realm_entries").await?;
+            seed_realms(db).await?;
+        }
+        Ok(())
+    }).await
 }

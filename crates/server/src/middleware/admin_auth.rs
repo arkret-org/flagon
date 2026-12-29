@@ -95,15 +95,17 @@ fn static_admin_bearer_allowed(development_mode: bool) -> bool {
 }
 
 fn extract_bearer(req: &Request) -> Option<&str> {
-    req.headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| {
-            arkret_server::authorization_credential(
-                value.trim(),
-                arkret_server::AuthorizationScheme::Bearer,
-            )
-        })
+    let mut values = req.headers().get_all(header::AUTHORIZATION).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.to_str().ok().and_then(|value| {
+        arkret_server::authorization_credential(
+            value.trim(),
+            arkret_server::AuthorizationScheme::Bearer,
+        )
+    })
 }
 
 async fn verify_rotating_hmac(
@@ -122,7 +124,11 @@ async fn verify_rotating_hmac(
         .ok_or(ApiErrorCode::Unauthenticated)?;
     let nonce = parts
         .next()
-        .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|n| {
+            n.len() == 32
+                && n.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
         .ok_or(ApiErrorCode::Unauthenticated)?;
     let target = req
         .uri()
@@ -144,7 +150,7 @@ async fn verify_rotating_hmac(
         .or_else(|_| base64::engine::general_purpose::STANDARD.decode(mac_b64))
         .map_err(|_| ApiErrorCode::Unauthenticated)?;
 
-    let secret = lookup_admin_secret(state, key_id).await?;
+    let (secret, valid_until) = lookup_admin_secret(state, key_id).await?;
     let mut mac =
         Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| ApiErrorCode::InternalError)?;
     mac.update(
@@ -162,6 +168,7 @@ async fn verify_rotating_hmac(
         .map_err(|_| ApiErrorCode::InternalError)?
         .is_some()
         || Timestamp::now().as_second().abs_diff(ts) > window
+        || valid_until.is_some_and(|end| end <= Timestamp::now())
     {
         return Err(ApiErrorCode::Unauthenticated);
     }
@@ -171,13 +178,15 @@ async fn verify_rotating_hmac(
     })
 }
 
-async fn lookup_admin_secret(state: &AppState, key_id: &str) -> Result<Vec<u8>, ApiErrorCode> {
+async fn lookup_admin_secret(
+    state: &AppState,
+    key_id: &str,
+) -> Result<(Vec<u8>, Option<Timestamp>), ApiErrorCode> {
     use crate::schema::admin_tokens::dsl as t;
 
     type AdminTokenRow = (Vec<u8>, Option<Timestamp>, Option<Timestamp>);
 
     let mut conn = state.admin_db().queries();
-    let now = arkret_canonical::Timestamp::now();
     let row: Option<AdminTokenRow> = t::admin_tokens
         .filter(t::key_id.eq(key_id))
         .select((t::secret, t::expires_at, t::revoked_at))
@@ -186,17 +195,13 @@ async fn lookup_admin_secret(state: &AppState, key_id: &str) -> Result<Vec<u8>, 
         .optional()
         .map_err(|_| ApiErrorCode::InternalError)?;
     let (secret, expires_at, revoked_at) = row.ok_or(ApiErrorCode::Unauthenticated)?;
-    if let Some(revoked_at) = revoked_at
-        && revoked_at <= now
+    let valid_until = expires_at.into_iter().chain(revoked_at).min();
+    if secret.len() < flagon_contracts::MIN_ADMIN_KEY_BYTES
+        || valid_until.is_some_and(|end| end <= Timestamp::now())
     {
         return Err(ApiErrorCode::Unauthenticated);
     }
-    if let Some(expires_at) = expires_at
-        && expires_at <= now
-    {
-        return Err(ApiErrorCode::Unauthenticated);
-    }
-    Ok(secret)
+    Ok((secret, valid_until))
 }
 
 /// Authenticate the read-only audit routes.
@@ -211,6 +216,10 @@ impl Handler for AdminAuthHoop {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("private, no-store"),
+        );
         if req.method() == salvo::http::Method::OPTIONS {
             ctrl.call_next(req, depot, res).await;
             return;
@@ -232,6 +241,11 @@ impl Handler for AdminAuthHoop {
         match verify_admin_credential(req, &state).await {
             Ok(credential) => {
                 depot.insert_typed(credential);
+            }
+            Err(ApiErrorCode::InternalError) => {
+                state.metrics().increment("database");
+                crate::query::shared::busy(res, 1, "admin authentication unavailable");
+                ctrl.skip_rest();
             }
             Err(error) => {
                 state.metrics().increment("admin_auth");

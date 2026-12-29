@@ -44,6 +44,9 @@ fn credential(token: &str, url: &str) -> Result<String, String> {
         .decode(encoded)
         .or_else(|_| STANDARD_NO_PAD.decode(encoded))
         .map_err(|_| "Invalid signing key")?;
+    if secret.len() < flagon_contracts::MIN_ADMIN_KEY_BYTES {
+        return Err("Use a signing key of at least 32 bytes".to_owned());
+    }
     let url = web_sys::Url::new(url).map_err(|_| "Invalid API base")?;
     let target = format!("{}{}", url.pathname(), url.search());
     let mut random = [0u8; 16];
@@ -74,14 +77,26 @@ async fn decode_response<T: DeserializeOwned>(response: Response) -> Result<T, S
 }
 
 pub fn compact_json(value: &JsonValue) -> String {
-    truncate(
-        &serde_json::to_string(value).unwrap_or_else(|_| "null".to_string()),
-        220,
-    )
+    // Stop serialization as soon as the preview has enough bytes, even for
+    // a single large string. Leave space for a full extra Unicode scalar.
+    const LIMIT: usize = 220;
+    let mut bytes = [0u8; 4 * (LIMIT + 1)];
+    let mut out = bytes.as_mut_slice();
+    if let Err(error) = serde_json::to_writer(&mut out, value)
+        && !error.is_io()
+    {
+        return "null".to_owned();
+    }
+    let remaining = out.len();
+    let prefix = &bytes[..bytes.len() - remaining];
+    let text = std::str::from_utf8(prefix).unwrap_or_else(|err| {
+        std::str::from_utf8(&prefix[..err.valid_up_to()]).expect("valid JSON prefix")
+    });
+    truncate(text, LIMIT)
 }
 
 fn truncate(value: &str, max: usize) -> String {
-    if value.chars().count() <= max {
+    if value.chars().nth(max).is_none() {
         value.to_string()
     } else {
         let mut out: String = value.chars().take(max.saturating_sub(3)).collect();
@@ -95,6 +110,11 @@ mod tests {
     use super::*;
     #[test]
     fn compact_details_bound_unicode_scalars_without_corrupting_text() {
+        for value in ["🙂".repeat(15000), "x".repeat(9000), "\n界".repeat(8000)] {
+            let detail = serde_json::json!({"reason":value});
+            let expected = truncate(&serde_json::to_string(&detail).unwrap(), 220);
+            assert_eq!(compact_json(&detail), expected);
+        }
         let text = compact_json(&serde_json::json!({"reason":"秘密🙂".repeat(100)}));
         assert_eq!(text.chars().count(), 220);
         assert!(text.ends_with("..."));

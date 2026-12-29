@@ -376,7 +376,13 @@ test("admin host protects the document and signs each request separately", async
     expect(csp).toContain(rule);
   }
   await openConnectionSettings(page);
-  await page.getByLabel("Bearer token", {exact:true}).fill("key:operator:AQIDBA==");
+  const input = page.getByLabel("Bearer token", {exact:true});
+  await input.fill("key:operator:AQIDBA==");
+  await page.getByRole("button", {name:"Load", exact:true}).click();
+  await expect(page.locator(".status-line")).toContainText("at least 32 bytes");
+  expect(requests).toHaveLength(0);
+  const secret = Buffer.alloc(32, 5);
+  await input.fill("key:operator:" + secret.toString("base64"));
   for (let i = 0; i < 2; i++) {
     await page.getByRole("button", {name: "Load", exact:true}).click();
     await expect(page.locator(".status-line")).toContainText("2 audit events");
@@ -384,7 +390,7 @@ test("admin host protects the document and signs each request separately", async
     expect(req.authorization).toMatch(/^Bearer hmac:operator:\d+:[a-f0-9]{32}:[a-zA-Z0-9+/]{43}$/);
     const [, id, ts, nonce, tag] = req.authorization!.split(":");
     const url = new URL(req.url);
-    const expected = createHmac("sha256", Buffer.from([1,2,3,4]))
+    const expected = createHmac("sha256", secret)
       .update([id, ts, nonce, "GET", url.pathname + url.search].join(":"))
       .digest("base64").replace(/=+$/, "");
     expect(tag).toBe(expected);
@@ -397,6 +403,7 @@ test("older and newer pages retain a bounded window and reset on connection chan
   await setup(page);
   const pages = [
     { top: 502, count: 500, before: "3", after: "502" },
+    { top: 0, count: 0, before: null, after: "502" },
     { top: 3, count: 3, before: null, after: null },
     { top: 502, count: 2, before: null, after: "502" },
   ];
@@ -420,9 +427,16 @@ test("older and newer pages retain a bounded window and reset on connection chan
     await expect(rows.last()).toContainText("record-"+last);
     await expect(rows).toHaveCount(50);
     await expect(page.locator(".status-line")).toContainText("500 audit events");
+    if (button === "451–500") {
+      await page.getByRole("button", {name: "Check newer"}).click();
+      await expect(page.locator(".status-line")).toContainText("500 audit events");
+      await expect(rows.first()).toContainText("record-52");
+      await expect(rows.last()).toContainText("record-3");
+    }
   }
-  expect(urls[1].searchParams.get("before")).toBe("3");
-  expect(urls[2].searchParams.get("after")).toBe("500");
+  expect(urls[1].searchParams.get("after")).toBe("502");
+  expect(urls[2].searchParams.get("before")).toBe("3");
+  expect(urls[3].searchParams.get("after")).toBe("500");
   await openConnectionSettings(page);
   await page.getByLabel("API base", {exact:true}).fill(new URL(page.url()).origin+"/another");
   await expect(rows).toHaveCount(0);

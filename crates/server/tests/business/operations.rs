@@ -15,9 +15,17 @@ fn signed_token(key: &str, secret: &[u8], timestamp: i64) -> String {
 }
 
 async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
+    assert!(
+        sql(
+            db,
+            "INSERT INTO admin_tokens(key_id,secret) VALUES('short',decode('01020304','hex'))"
+        )
+        .await
+        .is_err()
+    );
     sql(
         db,
-        "INSERT INTO admin_tokens(key_id,secret) VALUES('key-a',decode('01020304','hex'))",
+        "INSERT INTO admin_tokens(key_id,secret) VALUES('key-a',decode(repeat('05',32),'hex'))",
     )
     .await?;
     let mut production = state.config().clone();
@@ -26,7 +34,7 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
     let service = server::admin_service(production.clone());
     let token = signed_token(
         "key-a",
-        &[1, 2, 3, 4],
+        &[5; 32],
         arkret_canonical::Timestamp::now().as_second(),
     );
     let credential = server::middleware::verify_admin_credential(
@@ -45,7 +53,7 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
     let fresh = || {
         signed_token(
             "key-a",
-            &[1, 2, 3, 4],
+            &[5; 32],
             arkret_canonical::Timestamp::now().as_second(),
         )
     };
@@ -82,7 +90,7 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
     for bad in [
         signed_token(
             "key-a",
-            &[1, 2, 3, 4],
+            &[5; 32],
             arkret_canonical::Timestamp::now().as_second() - 61,
         ),
         "local-test-operator".to_owned(),
@@ -95,7 +103,7 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         ),
         signed_token(
             "missing",
-            &[1, 2, 3, 4],
+            &[5; 32],
             arkret_canonical::Timestamp::now().as_second(),
         ),
         signed_token(
@@ -135,6 +143,30 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         )
         .await?;
     }
+    sql(db, "ALTER TABLE admin_tokens RENAME TO unavailable_tokens").await?;
+    let outage = TestClient::get("https://directory.test/_flagon/admin/audit")
+        .bearer_auth(fresh())
+        .send(&service)
+        .await;
+    assert_eq!(outage.headers()["retry-after"], "1");
+    checked_json(outage, StatusCode::SERVICE_UNAVAILABLE).await?;
+    assert!(
+        production
+            .metrics()
+            .render_prometheus()
+            .contains("flagon_rejections_total{reason=\"database\"} 1")
+    );
+    let mut duplicate = TestClient::get("https://local/")
+        .bearer_auth("local-test-operator")
+        .build();
+    duplicate
+        .headers_mut()
+        .append("authorization", "Bearer conflicting".parse()?);
+    assert!(
+        server::middleware::verify_admin_credential(&duplicate, state)
+            .await
+            .is_err()
+    );
     let static_credential = server::middleware::verify_admin_credential(
         &TestClient::get("https://local/")
             .bearer_auth("local-test-operator")
@@ -400,20 +432,20 @@ async fn admin_limits_and_listener_separation() -> Result<()> {
         )
         .await?;
         for _ in 0..6 {
-            checked_json(verify().send(&api).await, StatusCode::OK).await?;
+            let response = verify().send(&api).await;
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            checked_json(response, StatusCode::OK).await?;
         }
         let denied = verify().send(&api).await;
         assert!(denied.headers().contains_key("retry-after"));
         checked_json(denied, StatusCode::TOO_MANY_REQUESTS).await?;
         assert_eq!(state.admin_db().pool_stats().max_size, 4);
         for _ in 7..60 {
-            checked_json(
-                TestClient::get("https://local/_flagon/admin/audit")
-                    .send(&api)
-                    .await,
-                StatusCode::UNAUTHORIZED,
-            )
-            .await?;
+            let response = TestClient::get("https://local/_flagon/admin/audit")
+                .send(&api)
+                .await;
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            checked_json(response, StatusCode::UNAUTHORIZED).await?;
         }
         checked_json(
             TestClient::get("https://local/_flagon/admin/audit")

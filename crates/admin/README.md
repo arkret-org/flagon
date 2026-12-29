@@ -23,7 +23,7 @@ The default API base is the page origin, with nginx proxying the admin API.
 For local static hosting set the API base to http://127.0.0.1:7782 and allow
 the console origin in FLAGON_CORS_ALLOW_ORIGIN. In the password field enter
 a development bearer or "key:<key_id>:<standard Base64 secret>" to sign each
-request locally. Use only a trusted console over TLS. Credentials stay in
+request locally. The decoded key must contain at least 32 random bytes. Use only a trusted console over TLS. Credentials stay in
 memory. The console keeps at most 500 rows, renders 50 at a time, and loads full JSON on demand.
 API origin, authorization, Since, Limit, loading/error
 states, Unicode detail truncation and successful/failed verification are

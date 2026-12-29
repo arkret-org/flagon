@@ -17,6 +17,7 @@ use serde_json::Value as JsonValue;
 
 use crate::error::ApiErrorCode;
 use crate::query::rate_limit::{enforce_resolve_rate_limit, enforce_search_needle_rate_limit};
+use crate::query::shared::Admission;
 use crate::state::AppState;
 
 #[allow(
@@ -195,71 +196,88 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
             scope.cut_at.as_millisecond() + SNAPSHOT_TTL_MS,
         ),
     };
-    let rows = match load_search_rows(state.db(), &cursor, &needle, limit + 1).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            super::shared::unavailable(state.metrics(), res, error);
-            return;
-        }
-    };
-    let mut entries = match rows
-        .into_iter()
-        .map(PublicRealmDirectoryEntry::try_from)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(entries) => entries,
-        Err(error) => {
-            ApiErrorCode::InternalError.render(res, error);
-            return;
-        }
-    };
-    let has_more = entries.len() > limit as usize;
-    if has_more {
-        entries.truncate(limit as usize);
-    }
-    if Timestamp::now().as_millisecond() >= expires_ms {
-        super::render_cursor_error(res, arkret_server::CursorAuthorityError::Expired);
-        return;
-    }
-    let next_cursor = if has_more {
-        let position = SearchCursor {
-            last_realm_id: entries
-                .last()
-                .expect("a nonempty page precedes continuation")
-                .realm_id
-                .as_str()
-                .to_owned(),
-            ..cursor
-        };
-        match super::shared::mint(state.db(), cursor_context, &position, expires_ms, &entries).await
-        {
-            Ok(Ok(token)) => Some(token),
-            Ok(Err(CursorMintError::Invalid(error))) => {
-                super::render_cursor_error(res, error);
-                return;
-            }
-            Ok(Err(CursorMintError::CapacityExhausted { retry_after_ms })) => {
-                state.metrics().increment("cursor_capacity");
-                super::shared::busy(
-                    res,
-                    retry_after_ms.div_ceil(1000),
-                    "directory cursor capacity exhausted",
-                );
-                return;
-            }
+    // Re-read the same cut once if maintenance or expiry overtakes issuance.
+    // Retrying must never mint a new snapshot or renew the original deadline.
+    for attempt in 0..2 {
+        let rows = match load_search_rows(state.db(), &cursor, &needle, limit + 1).await {
+            Ok(rows) => rows,
             Err(error) => {
                 super::shared::unavailable(state.metrics(), res, error);
                 return;
             }
+        };
+        let mut entries = match rows
+            .into_iter()
+            .map(PublicRealmDirectoryEntry::try_from)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                ApiErrorCode::InternalError.render(res, error);
+                return;
+            }
+        };
+        // A statement can start before an entry expires and finish after it.
+        // Non-terminal pages are checked again during admission.
+        let now = Timestamp::now();
+        if entries.len() <= limit as usize {
+            entries.retain(|entry| entry.expires_at > now);
         }
-    } else {
-        None
-    };
-    res.render(Json(DirectoryRealmSearchResponseBody {
-        realms: entries,
-        has_more,
-        next_cursor,
-    }));
+        let has_more = entries.len() > limit as usize;
+        if now.as_millisecond() >= expires_ms {
+            super::render_cursor_error(res, arkret_server::CursorAuthorityError::Expired);
+            return;
+        }
+        let next_cursor = if has_more {
+            let position = SearchCursor {
+                last_realm_id: entries[limit as usize - 1].realm_id.as_str().to_owned(),
+                ..cursor
+            };
+            match super::shared::mint(
+                state.db(),
+                cursor_context.clone(),
+                &position,
+                expires_ms,
+                &entries,
+            )
+            .await
+            {
+                Ok(Admission::Issued(token)) => Some(token),
+                Ok(Admission::Changed) if attempt == 0 => continue,
+                Ok(Admission::Changed) => {
+                    state.metrics().increment("page_changed");
+                    super::shared::busy(res, 1, "directory page changed during admission");
+                    return;
+                }
+                Ok(Admission::Refused(CursorMintError::Invalid(error))) => {
+                    super::render_cursor_error(res, error);
+                    return;
+                }
+                Ok(Admission::Refused(CursorMintError::CapacityExhausted { retry_after_ms })) => {
+                    state.metrics().increment("cursor_capacity");
+                    super::shared::busy(
+                        res,
+                        retry_after_ms.div_ceil(1000),
+                        "directory cursor capacity exhausted",
+                    );
+                    return;
+                }
+                Err(error) => {
+                    super::shared::unavailable(state.metrics(), res, error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        entries.truncate(limit as usize);
+        res.render(Json(DirectoryRealmSearchResponseBody {
+            realms: entries,
+            has_more,
+            next_cursor,
+        }));
+        return;
+    }
 }
 
 fn search_pattern(needle: &str) -> String {
@@ -358,7 +376,8 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
     }
     match load_realm_row(state.db(), &body.realm_id).await {
         Ok(Some(row)) => match PublicRealmDirectoryEntry::try_from(row) {
-            Ok(entry) => res.render(Json(entry)),
+            Ok(entry) if entry.expires_at > Timestamp::now() => res.render(Json(entry)),
+            Ok(_) => ApiErrorCode::NotFound.render(res, "not found"),
             Err(error) => ApiErrorCode::InternalError.render(res, error),
         },
         Ok(None) => ApiErrorCode::NotFound.render(res, "not found"),
@@ -399,7 +418,7 @@ mod tests {
         #[derive(diesel::QueryableByName)]
         pub(super) struct FreshSchemaShape {
             #[diesel(sql_type = Bool)]
-            pub(super) public_index_present: bool,
+            pub(super) public_index_empty: bool,
             #[diesel(sql_type = Bool)]
             pub(super) only_current_tables_present: bool,
         }
@@ -445,8 +464,8 @@ mod tests {
         db.run_migrations(&database_url).await?;
         let mut conn = db.queries();
         let shape: FreshSchemaShape = diesel::sql_query(
-            "SELECT to_regclass('public.directory_public_realm_entries') IS NOT NULL \
-                    AS public_index_present, \
+            "SELECT NOT EXISTS (SELECT FROM public.directory_public_realm_entries) \
+                    AS public_index_empty, \
                     (SELECT array_agg(table_name::text ORDER BY table_name::text COLLATE \"C\") \
                      FROM information_schema.tables \
                      WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
@@ -456,7 +475,7 @@ mod tests {
         )
         .get_result(&mut conn)
         .await?;
-        assert!(shape.public_index_present);
+        assert!(shape.public_index_empty);
         assert!(shape.only_current_tables_present);
         let realm_id =
             RealmId::new("ak:realm:AXXwKm5bWs7Plj3J5iRyqGeeNU99_oZCMnjtWom6sFeR".to_owned())?;

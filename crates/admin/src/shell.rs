@@ -401,18 +401,20 @@ fn load(scope: &Scope, state: AuditState, direction: Option<&'static str>) {
                 }
                 let older = direction == Some("before");
                 let mut reverse = None;
-                state.window.revise(|window| {
-                    let rows = Rc::make_mut(&mut window.rows);
-                    if direction.is_none() {
-                        rows.clear();
-                    }
-                    reverse = combine(rows, payload.events, older);
-                    window.page = if older {
-                        rows.len().saturating_sub(1) / PAGE_ROWS
-                    } else {
-                        0
-                    };
-                });
+                if direction.is_none() || !payload.events.is_empty() {
+                    state.window.revise(|window| {
+                        let rows = Rc::make_mut(&mut window.rows);
+                        if direction.is_none() {
+                            rows.clear();
+                        }
+                        reverse = combine(rows, payload.events, older);
+                        window.page = if older {
+                            rows.len().saturating_sub(1) / PAGE_ROWS
+                        } else {
+                            0
+                        };
+                    });
+                }
                 if let Some(id) = reverse {
                     let since = state.since.get_untracked();
                     let boundary = if since.trim().is_empty() {

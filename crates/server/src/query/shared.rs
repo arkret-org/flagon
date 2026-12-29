@@ -55,8 +55,14 @@ pub(super) async fn resolve(
         Ok(cursor) => cursor,
         Err(error) => return Ok(Err(error)),
     };
-    let row = sql_query("SELECT binding FROM directory_cursors WHERE handle = $1")
+    // Capacity and GC use the indexed columns. A binding that disagrees with
+    // either column must never remain usable outside those limits.
+    let row = sql_query(
+        "SELECT binding FROM directory_cursors WHERE handle = $1 AND expires_ms = $2 AND reader = $3",
+    )
         .bind::<Text, _>(&cursor.h)
+        .bind::<BigInt, _>(cursor.expires_at.as_millisecond())
+        .bind::<Text, _>(&context.binding_subject)
         .get_result::<Binding>(&mut *db.get().await?)
         .await
         .optional()?;
@@ -82,13 +88,19 @@ pub(crate) async fn active_cursors(db: &Db) -> anyhow::Result<i64> {
     )
 }
 
+pub(super) enum Admission {
+    Issued(String),
+    Changed,
+    Refused(CursorMintError),
+}
+
 pub(super) async fn mint(
     db: &Db,
     context: CursorBindingContext,
     position: &super::realm::SearchCursor,
     expires_ms: i64,
     entries: &[arkret_models_discovery::PublicRealmDirectoryEntry],
-) -> anyhow::Result<Result<String, CursorMintError>> {
+) -> anyhow::Result<Admission> {
     let mut conn = db.get().await?;
     conn.transaction(async move |conn| {
         mint_in_transaction(conn, context, position, expires_ms, entries).await
@@ -102,15 +114,20 @@ async fn mint_in_transaction(
     position: &super::realm::SearchCursor,
     expires_ms: i64,
     entries: &[arkret_models_discovery::PublicRealmDirectoryEntry],
-) -> anyhow::Result<Result<String, CursorMintError>> {
-    sql_query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))").execute(conn).await?;
+) -> anyhow::Result<Admission> {
+    sql_query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))",
+    ).execute(conn).await?;
     let now = arkret_canonical::Timestamp::now().as_millisecond();
     if now >= expires_ms {
-        return Ok(Err(CursorMintError::Invalid(CursorAuthorityError::Expired)));
+        return Ok(Admission::Refused(CursorMintError::Invalid(
+            CursorAuthorityError::Expired,
+        )));
     }
-    sql_query("DELETE FROM directory_cursors WHERE handle IN
-            (SELECT handle FROM directory_cursors WHERE expires_ms <= $1 ORDER BY expires_ms LIMIT 128)")
-            .bind::<BigInt, _>(now).execute(conn).await?;
+    sql_query(
+        "DELETE FROM directory_cursors WHERE handle IN
+         (SELECT handle FROM directory_cursors WHERE expires_ms <= $1 ORDER BY expires_ms LIMIT 128)",
+    ).bind::<BigInt, _>(now).execute(conn).await?;
     let usage = sql_query(
         "SELECT count(*) AS total,
             count(*) FILTER (WHERE reader = $1) AS personal,
@@ -130,7 +147,7 @@ async fn mint_in_transaction(
         0
     };
     if next > now {
-        return Ok(Err(CursorMintError::CapacityExhausted {
+        return Ok(Admission::Refused(CursorMintError::CapacityExhausted {
             retry_after_ms: (next - now) as u64,
         }));
     }
@@ -140,31 +157,35 @@ async fn mint_in_transaction(
         expires_ms,
     ) {
         Ok(pair) => pair,
-        Err(error) => return Ok(Err(CursorMintError::Invalid(error))),
+        Err(error) => return Ok(Admission::Refused(CursorMintError::Invalid(error))),
     };
-    // Waiting on admission can outlive an entry or its public confirmation.
-    // Check every returned ID in the same statement that persists the handle.
+    // Include the lookahead. Losing it while waiting on the shared lock
+    // can turn a non-terminal page into a terminal one.
     let ids: Vec<_> = entries
         .iter()
         .map(|entry| entry.realm_id.as_str())
         .collect();
-    let inserted = sql_query("INSERT INTO directory_cursors(handle,expires_ms,reader,binding)
-            SELECT $1,$2,$3,$4 WHERE cardinality($5::text[]) = (
-                SELECT count(*) FROM directory_public_realm_entries
-                WHERE realm_id = ANY($5) AND revision <= $6 AND removed_at IS NULL
-                AND confirmed_public_at <= statement_timestamp() AND expires_at > statement_timestamp()
-            )")
-            .bind::<Text, _>(&record.handle).bind::<BigInt, _>(record.expires_at_ms)
-            .bind::<Text, _>(&record.context.binding_subject)
-            .bind::<Jsonb,_>(serde_json::to_value(&record)?)
-            .bind::<Array<Text>,_>(ids)
-            .bind::<BigInt, _>(position.revision)
-            .execute(conn).await?;
-    anyhow::ensure!(
-        inserted == 1,
-        "public entries changed during cursor admission"
-    );
-    Ok(Ok(token))
+    let inserted = sql_query(
+        "INSERT INTO directory_cursors(handle,expires_ms,reader,binding)
+         SELECT $1,$2,$3,$4 WHERE cardinality($5::text[]) = (
+             SELECT count(*) FROM directory_public_realm_entries
+             WHERE realm_id = ANY($5) AND revision <= $6 AND removed_at IS NULL
+               AND confirmed_public_at <= statement_timestamp() AND expires_at > clock_timestamp()
+         )",
+    )
+    .bind::<Text, _>(&record.handle)
+    .bind::<BigInt, _>(record.expires_at_ms)
+    .bind::<Text, _>(&record.context.binding_subject)
+    .bind::<Jsonb, _>(serde_json::to_value(&record)?)
+    .bind::<Array<Text>, _>(ids)
+    .bind::<BigInt, _>(position.revision)
+    .execute(conn)
+    .await?;
+    Ok(if inserted == 1 {
+        Admission::Issued(token)
+    } else {
+        Admission::Changed
+    })
 }
 
 pub(crate) async fn admit(

@@ -105,8 +105,8 @@ CREATE INDEX directory_public_realm_short_terms
     WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
 
 CREATE TABLE admin_tokens (
-    key_id TEXT PRIMARY KEY,
-    secret BYTEA NOT NULL,
+    key_id TEXT COLLATE "C" PRIMARY KEY CHECK (key_id ~ '^[a-zA-Z0-9_.-]{1,128}$'),
+    secret BYTEA NOT NULL CHECK (octet_length(secret) >= 32),
     label TEXT,
     expires_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,

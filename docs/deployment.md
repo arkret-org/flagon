@@ -34,7 +34,7 @@ FLAGON_CORS_ALLOW_ORIGIN. Do not put paths or wildcards in this list.
 Only development mode accepts FLAGON_ADMIN_TOKEN. Production accepts
 Authorization bearer credentials in the form
 "hmac:<key_id>:<unix_seconds>:<nonce>:<mac>". Use an active admin_tokens
-key with a 1–128 character ASCII identifier (letters, digits, dash, dot,
+key with at least 32 cryptographically random bytes and a 1–128 character ASCII identifier (letters, digits, dash, dot,
 underscore) and a fresh 16-byte random nonce encoded as 32 lowercase hex
 characters per request. Compute HMAC-SHA256 over the UTF-8 bytes of
 "<key_id>:<unix_seconds>:<nonce>:GET:<path_and_query>" and encode the tag

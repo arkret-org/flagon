@@ -5,6 +5,8 @@ pub use arkret_wire::DidCoreId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+pub const MIN_ADMIN_KEY_BYTES: usize = 32;
+
 pub fn admin_key_id_valid(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
