@@ -9,6 +9,9 @@ const QUERY_OPS: &[&str] = &["search-realms", "resolve-realm"];
 
 #[derive(Clone, Default)]
 pub struct Metrics {
+    responses: Arc<Mutex<BTreeMap<u16, u64>>>,
+    rejected: Arc<Mutex<BTreeMap<&'static str, u64>>>,
+    last_verification: Arc<Mutex<Option<i8>>>,
     query_latency: Arc<Mutex<BTreeMap<&'static str, QueryLatencyStats>>>,
 }
 
@@ -20,6 +23,18 @@ struct QueryLatencyStats {
 }
 
 impl Metrics {
+    pub(crate) fn response(&self, status: u16) {
+        *self.responses.lock().unwrap().entry(status).or_default() += 1;
+    }
+
+    pub(crate) fn increment(&self, reason: &'static str) {
+        *self.rejected.lock().unwrap().entry(reason).or_default() += 1;
+    }
+
+    pub(crate) fn verification(&self, result: Option<bool>) {
+        *self.last_verification.lock().unwrap() = Some(result.map(i8::from).unwrap_or(-1));
+    }
+
     pub fn query_timer(&self, op: &'static str) -> QueryTimer {
         QueryTimer {
             metrics: self.clone(),
@@ -70,6 +85,21 @@ impl Metrics {
 ",
                 stats.count, stats.count, stats.sum_seconds,
             ));
+        }
+        out.push_str("# TYPE flagon_http_responses_total counter\n");
+        for (code, count) in self.responses.lock().unwrap().iter() {
+            out.push_str(&format!(
+                "flagon_http_responses_total{{status=\"{code}\"}} {count}\n"
+            ));
+        }
+        out.push_str("# TYPE flagon_rejections_total counter\n");
+        for (reason, count) in self.rejected.lock().unwrap().iter() {
+            out.push_str(&format!(
+                "flagon_rejections_total{{reason=\"{reason}\"}} {count}\n"
+            ));
+        }
+        if let Some(status) = *self.last_verification.lock().unwrap() {
+            out.push_str(&format!("# TYPE flagon_audit_last_verification gauge\nflagon_audit_last_verification {status}\n"));
         }
         out
     }

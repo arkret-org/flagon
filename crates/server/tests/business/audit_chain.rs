@@ -28,7 +28,7 @@ async fn append_fixture(
 }
 
 async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
-    let service = server::service(state.clone());
+    let service = server::admin_service(state.clone());
     let page = async |key: &str, value: &str, limit: i64| {
         checked_json(
             TestClient::get("https://directory.test/_flagon/admin/audit")
@@ -76,6 +76,10 @@ async fn audit_page_boundaries(db: &Db, state: &AppState) -> Result<()> {
     }
     assert!(ids(&newer).is_empty());
     sql(db,"INSERT INTO directory_audit(occurred_at,kind,audit_digest) VALUES('2026-01-01 00:00:01+00','expiry_purged',decode(repeat('00',32),'hex')),('2025-12-01','expiry_purged',decode(repeat('00',32),'hex'))").await?;
+    let reverse = page("before", "8@2026-01-01T00:00:01Z", 2).await?;
+    assert_eq!(ids(&reverse), [6, 5]);
+    let previous = page("before", reverse["next_before"].as_str().unwrap(), 5).await?;
+    assert_eq!(ids(&previous), [4, 3, 2]);
     let filtered = page("after", newer["next_after"].as_str().unwrap(), 2).await?;
     assert_eq!(ids(&filtered), [7]);
     let rollback = page("after", fresh["next_after"].as_str().unwrap(), 2).await?;
@@ -148,7 +152,7 @@ async fn chain_batch_boundaries(db: &Db) -> Result<()> {
 }
 
 async fn operator_audit(db: &Db, state: &AppState) -> Result<()> {
-    let service = server::service(state.clone());
+    let service = server::admin_service(state.clone());
     let empty = audit::verify_chain(db).await?;
     assert!(empty.ok);
     assert_eq!(empty.checked_rows, 0);

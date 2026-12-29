@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { events, failed, setup, verified } from "./fixtures";
@@ -97,13 +98,13 @@ test("current settings and filters reach typed requests without exposing the tok
   if ((await connection.getAttribute("aria-expanded")) === "false") {
     await connection.click();
   }
-  await apiBase.fill("http://directory.example/");
+  await apiBase.fill("http://127.0.0.1:7782/");
   await token.fill("  private-operator-token  ");
   await page.getByLabel("Since", { exact: true }).fill("2026-10-25T00:00:00Z");
   await page.getByLabel("Limit", { exact: true }).fill("25");
   await page.getByRole("button", { name: /Load/ }).click();
   await expect(page.getByRole("row")).toHaveCount(3);
-  expect(new URL(requests.at(-1)!.url).origin).toBe("http://directory.example");
+  expect(new URL(requests.at(-1)!.url).origin).toBe("http://127.0.0.1:7782");
   expect(new URL(requests.at(-1)!.url).searchParams.get("limit")).toBe("25");
   expect(new URL(requests.at(-1)!.url).searchParams.get("since")).toBe(
     "2026-10-25T00:00:00Z",
@@ -365,4 +366,65 @@ test("public audit controls have labels and keyboard access without serious acce
       ["critical", "serious"].includes(v.impact || ""),
     ),
   ).toEqual([]);
+});
+
+test("admin host protects the document and signs each request separately", async ({ page }) => {
+  const { requests } = await setup(page);
+  const res = await page.goto("/");
+  const csp = res!.headers()["content-security-policy"];
+  for (const rule of ["script-src 'self' 'wasm-unsafe-eval'", "object-src 'none'", "frame-ancestors 'none'"]) {
+    expect(csp).toContain(rule);
+  }
+  await openConnectionSettings(page);
+  await page.getByLabel("Bearer token", {exact:true}).fill("key:operator:AQIDBA==");
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", {name: "Load", exact:true}).click();
+    await expect(page.locator(".status-line")).toContainText("2 audit events");
+    const req = requests.at(-1)!;
+    expect(req.authorization).toMatch(/^Bearer hmac:operator:\d+:[a-f0-9]{32}:[a-zA-Z0-9+/]{43}$/);
+    const [, id, ts, nonce, tag] = req.authorization!.split(":");
+    const url = new URL(req.url);
+    const expected = createHmac("sha256", Buffer.from([1,2,3,4]))
+      .update([id, ts, nonce, "GET", url.pathname + url.search].join(":"))
+      .digest("base64").replace(/=+$/, "");
+    expect(tag).toBe(expected);
+  }
+  expect(requests[0].authorization).not.toBe(requests[1].authorization);
+});
+
+test("older and newer pages retain a bounded window and reset on connection change", async ({ page }) => {
+  test.setTimeout(90000);
+  await setup(page);
+  const pages = [
+    { top: 502, count: 500, before: "3", after: "502" },
+    { top: 3, count: 3, before: null, after: null },
+    { top: 502, count: 2, before: null, after: "502" },
+  ];
+  const urls: URL[] = [];
+  await page.route("**/_flagon/admin/audit?*", (route) => {
+    urls.push(new URL(route.request().url()));
+    const batch = pages.shift()!;
+    return route.fulfill({json: {
+      events: Array.from({length:batch.count}, (_, i) => ({
+        ...events[1], audit_id:batch.top-i, kind:"record-" + (batch.top-i)
+      })),
+      next_before:batch.before, next_after:batch.after, has_more:!!batch.before
+    }});
+  });
+  await page.goto("/");
+  await page.getByLabel("Limit", {exact:true}).fill("500");
+  const rows = page.locator("tbody tr");
+  for (const [button, top, last] of [["Load",502,453],["451–500",52,3],["Older events",50,1],["Check newer",502,453]] as const) {
+    await page.getByRole("button", { name: button, exact:true }).click();
+    await expect(rows.first()).toContainText("record-"+top, {timeout:30000});
+    await expect(rows.last()).toContainText("record-"+last);
+    await expect(rows).toHaveCount(50);
+    await expect(page.locator(".status-line")).toContainText("500 audit events");
+  }
+  expect(urls[1].searchParams.get("before")).toBe("3");
+  expect(urls[2].searchParams.get("after")).toBe("500");
+  await openConnectionSettings(page);
+  await page.getByLabel("API base", {exact:true}).fill(new URL(page.url()).origin+"/another");
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Older events"})).toBeDisabled();
 });

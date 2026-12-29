@@ -37,15 +37,47 @@ async fn sanitize_forwarding(req: &mut Request, depot: &mut Depot) {
     }
 }
 
-pub fn router(state: AppState) -> Router {
-    let cors_origin = state.config().cors_allow_origin.clone();
+#[handler]
+async fn count_response(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+    ctrl: &mut FlowCtrl,
+) {
+    ctrl.call_next(req, depot, res).await;
+    if let Ok(state) = depot.get_typed::<AppState>() {
+        state
+            .metrics()
+            .response(res.status_code.unwrap_or(StatusCode::OK).as_u16());
+    }
+}
+
+fn root_router(state: AppState, admin: bool) -> Router {
+    let origins = &state.config().cors_allow_origins;
+    let cors = (!origins.is_empty()).then(|| cors_handler(origins, admin));
     let mut root = Router::new()
         .hoop(affix_state::inject(state))
+        .hoop(count_response)
         .hoop(sanitize_forwarding);
-    if let Some(origin) = cors_origin {
-        root = root.hoop(cors_handler_for_origin(origin));
+    if let Some(handler) = cors {
+        root = root.hoop(handler);
     }
-    mount_routes(root)
+    root
+}
+
+pub fn router(state: AppState) -> Router {
+    mount_routes(root_router(state, false))
+}
+
+pub fn admin_service(state: AppState) -> Service {
+    let root = root_router(state, true).push(admin_router()).push(
+        Router::with_path("{**rest}")
+            .options(cors_preflight)
+            .get(api_not_found),
+    );
+    Service::new(root).catcher(salvo::catcher::Catcher::new(
+        salvo::catcher::ProblemGoal::new(),
+    ))
 }
 
 fn mount_routes(root: Router) -> Router {
@@ -58,8 +90,7 @@ fn mount_routes(root: Router) -> Router {
                 .hoop(operation_binding_middleware)
                 .get(query::describe::describe_role),
         )
-        .push(directory_router())
-        .push(admin_router());
+        .push(directory_router());
     #[cfg(feature = "openapi")]
     let root = openapi::mount(root);
 
@@ -275,13 +306,15 @@ async fn metrics(depot: &mut Depot, res: &mut Response) {
         }
     };
     let mut body = state.metrics().render_prometheus();
-    // P2E.6 — append live r2d2 connection-pool occupancy. Kept here
-    // (rather than baked into Metrics) so the Db handle is the
-    // authoritative source — no risk of drift between the live pool
-    // and a separately-tracked counter.
+    if let Ok(active) = query::shared::active_cursors(state.db()).await {
+        body.push_str(&format!(
+            "flagon_active_cursors {active}\nflagon_cursor_capacity {}\n",
+            query::shared::CAPACITY
+        ));
+    }
     let pool = state.db().pool_stats();
     body.push_str(
-        "# HELP flagon_db_pool_connections Total connections currently held by the r2d2 pool.\n",
+        "# HELP flagon_db_pool_connections Total connections currently held by the public pool.\n",
     );
     body.push_str("# TYPE flagon_db_pool_connections gauge\n");
     body.push_str(&format!(
@@ -338,10 +371,10 @@ fn flagon_hardening_status(cfg: &crate::config::AppConfig) -> serde_json::Value 
     let tls_enabled = false;
     // A CORS allowlist does not install a Content-Security-Policy header.
     let csp_header_configured = false;
-    let cors_strict = match cfg.cors_allow_origin.as_deref() {
-        None => true,
-        Some(value) => !value.trim().split(',').any(|origin| origin.trim() == "*"),
-    };
+    let cors_strict = !cfg
+        .cors_allow_origins
+        .iter()
+        .any(|origin| origin.contains('*'));
     // No configured external secret-manager attestation in this process.
     let secret_manager_in_use = false;
     let log_redaction_enabled = !development_mode;
@@ -444,19 +477,30 @@ async fn api_not_found(res: &mut Response) {
     );
 }
 
-fn cors_handler_for_origin(origin: String) -> CorsHandler {
+fn cors_handler(origins: &[String], admin: bool) -> CorsHandler {
+    let (methods, headers) = if admin {
+        (vec![Method::GET, Method::OPTIONS], vec!["authorization"])
+    } else {
+        (
+            vec![Method::GET, Method::POST, Method::OPTIONS],
+            vec![
+                "content-type",
+                "content-digest",
+                "signature",
+                "signature-input",
+                "source-service-id",
+                "destination-service-id",
+                "source-trust-domain",
+                "destination-trust-domain",
+                "idempotency-key",
+            ],
+        )
+    };
     Cors::new()
-        .allow_origin(vec![origin.as_str()])
-        .allow_credentials(true)
-        .allow_methods(vec![
-            Method::GET,
-            Method::POST,
-            Method::PUT,
-            Method::DELETE,
-            Method::HEAD,
-            Method::OPTIONS,
-        ])
-        .allow_headers(vec!["authorization", "content-type"])
+        .allow_origin(origins.iter().map(String::as_str).collect::<Vec<_>>())
+        .allow_methods(methods)
+        .allow_headers(headers)
+        .expose_headers(vec!["retry-after"])
         .max_age(3600)
         .into_handler()
 }
@@ -516,6 +560,7 @@ mod tests {
         let mut cfg = crate::config::AppConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             metrics_bind: "127.0.0.1:0".parse().unwrap(),
+            admin_bind: "127.0.0.1:0".parse().unwrap(),
             public_base_url: "https://directory.test".into(),
             service_id: arkret_wire::DidCoreId::new("ak:did_core:web:directory.test").unwrap(),
             service_did: arkret_wire::Did::new("did:web:directory.test").unwrap(),
@@ -527,9 +572,9 @@ mod tests {
             trust_domain: "ak:trust_domain:local.test".into(),
             reader_keys: Default::default(),
             database_url: "postgres://localhost/flagon".into(),
-            cors_allow_origin: None,
+            cors_allow_origins: vec![],
             admin_token: None,
-            admin_token_rotation_window: std::time::Duration::from_secs(1800),
+            admin_token_rotation_window: std::time::Duration::from_secs(60),
             development_mode: true,
             query_max_queries_per_ip_per_min: 0,
             query_max_resolves_per_resource_per_min: 0,

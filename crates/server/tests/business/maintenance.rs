@@ -98,6 +98,7 @@ async fn private_index_maintenance(
     schema: &str,
 ) -> Result<()> {
     let service = server::service(state.clone());
+    assert!(index_cli(url, &["migrate"])?.status.success());
     let first = confirmation(20, "Manual public first");
     assert!(!load_cli(url, &first, false)?.status.success());
     assert_eq!(index_count(db, &realm(20)).await?, 0);
@@ -164,16 +165,19 @@ async fn private_index_maintenance(
             .to_string()
     );
     cli_json(load_cli(url, &prior, true)?)?;
-    let mut short = confirmation(23, "Manual expiring");
-    short["expires_at"] = json!(
-        (arkret_canonical::Timestamp::now() + jiff::SignedDuration::from_secs(5))
-            .utc_datetime()
-            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string()
-    );
+    let short = confirmation(23, "Manual expiring");
     cli_json(load_cli(url, &short, true)?)?;
     checked_json(resolve(&service, &realm(23)).await, StatusCode::OK).await?;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    // Keep the original confirmation floor and move only the indexed interval
+    // into the past. Process startup time must not decide the pre-expiry read.
+    diesel::sql_query(
+        "UPDATE directory_public_realm_entries
+        SET indexed_at=confirmed_public_at, expires_at=confirmed_public_at + interval '1 second'
+        WHERE realm_id=$1",
+    )
+    .bind::<diesel::sql_types::Text, _>(realm(23))
+    .execute(&mut *db.get().await?)
+    .await?;
     assert_eq!(
         not_found_body(resolve(&service, &realm(23)).await).await?,
         missing
@@ -255,11 +259,23 @@ async fn private_index_maintenance(
     .await?;
     let role_result=async {
         sql(db,&format!("GRANT USAGE ON SCHEMA {schema} TO {role}")).await?;
+        sql(db,&format!("GRANT SELECT ON {schema}.directory_revision,{schema}.admin_tokens TO {role}")).await?;
         sql(db,&format!("GRANT SELECT ON {schema}.directory_public_realm_entries,{schema}.directory_audit TO {role}")).await?;
         let mut limited=url::Url::parse(url)?; limited.set_username(&role).unwrap(); limited.set_password(Some("1amTester!")).unwrap();
+        assert!(db.check_runtime_role().await.is_err());
+        sql(db,&format!("GRANT SELECT,INSERT,DELETE ON {schema}.directory_cursors,{schema}.directory_query_limits TO {role}")).await?;
+        sql(db,&format!("GRANT UPDATE ON {schema}.directory_query_limits TO {role}")).await?;
+        let runtime = Db::connect(limited.as_str())?;
+        runtime.check_runtime_role().await?;
+        let online = server::service(AppState::new(config(limited.as_str()), runtime)?);
+        checked_json(search(&online,json!({"query":"Manual","limit":1})).await,StatusCode::OK).await?;
+        drop(online);
         let row=confirmation(25,"Role-authorized public");
         let before=audit::verify_chain(db).await?.checked_rows;
         assert!(!load_cli(limited.as_str(),&row,true)?.status.success(),"read-only DB role cannot write");
+        sql(db,&format!("GRANT UPDATE ON {schema}.directory_revision TO {role}")).await?;
+        assert!(Db::connect(limited.as_str())?.check_runtime_role().await.is_err());
+        sql(db,&format!("REVOKE ALL ON {schema}.directory_cursors,{schema}.directory_query_limits,{schema}.admin_tokens FROM {role}")).await?;
         sql(db,&format!("GRANT INSERT,UPDATE,DELETE ON {schema}.directory_public_realm_entries TO {role}")).await?;
         assert!(!load_cli(limited.as_str(),&row,true)?.status.success(),"missing audit privilege rolls back a successful index mutation");
         assert_eq!(index_count(db,&realm(25)).await?,0);

@@ -1,10 +1,12 @@
 //! Exercise the real service-to-service signature path, including exact request bytes.
 use arkret_signatures::http_signature as sig;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use salvo::test::{RequestBuilder, TestClient};
 use serde_json::{Value, json};
 
 const METHOD: &str = "did:web:reader.test#directory";
+const OTHER: &str = "did:web:second.test#directory";
 const SEED: [u8; 32] = [62; 32];
 
 pub fn pins() -> String {
@@ -13,6 +15,10 @@ pub fn pins() -> String {
         "verification_method": METHOD,
         "trust_domain": "ak:trust_domain:local.test",
         "public_key": URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes()),
+    }, {
+        "verification_method": OTHER,
+        "trust_domain": "ak:trust_domain:local.test",
+        "public_key": URL_SAFE_NO_PAD.encode(sig::signing_key_from_seed(&[63;32]).verifying_key().as_bytes()),
     }])
     .to_string()
 }
@@ -25,6 +31,16 @@ pub struct Signed {
 
 impl Signed {
     pub fn raw(action: &str, body: String, now: i64) -> Self {
+        Self::from_reader(action, body, now, METHOD, &SEED)
+    }
+
+    pub fn from_reader(
+        action: &str,
+        body: String,
+        now: i64,
+        method: &str,
+        seed: &[u8; 32],
+    ) -> Self {
         let path = format!("/_arkret/find/directory/realms/{action}");
         let digest =
             sig::ContentDigest::compute(body.as_bytes(), sig::ContentDigestAlgorithm::Sha256);
@@ -36,7 +52,11 @@ impl Signed {
             headers: vec![
                 (
                     "source-service-id".into(),
-                    "ak:did_core:web:reader.test".into(),
+                    method
+                        .split_once('#')
+                        .unwrap()
+                        .0
+                        .replacen("did:", "ak:did_core:", 1),
                 ),
                 (
                     "destination-service-id".into(),
@@ -51,9 +71,9 @@ impl Signed {
             sig::HttpSignatureScenario::ServiceToServiceV1,
             &["content-digest"],
             "reader",
-            METHOD,
+            method,
             now,
-            &sig::signing_key_from_seed(&SEED),
+            &sig::signing_key_from_seed(seed),
         )
         .unwrap();
         parts

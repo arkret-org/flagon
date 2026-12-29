@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gloo_net::http::{Request, RequestBuilder, Response};
+use gloo_net::http::{Request, Response};
 use serde::de::DeserializeOwned;
 use serde_json::Value as JsonValue;
 
@@ -11,20 +11,53 @@ pub async fn get_admin<T: DeserializeOwned>(
     parameters: Vec<(&'static str, String)>,
 ) -> Result<T, String> {
     let url = format!("{}/_flagon/admin/{}", base_url.trim_end_matches('/'), path);
-    let request = with_auth(
-        Request::get(&url).query(parameters.iter().map(|(key, value)| (*key, value.as_str()))),
-        &token,
-    );
+    let request = Request::get(&url)
+        .query(parameters.iter().map(|(key, value)| (*key, value.as_str())))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let token = token.trim();
+    if !token.is_empty() {
+        #[cfg(target_arch = "wasm32")]
+        let token = credential(token, &request.url())?;
+        request
+            .headers()
+            .set("Authorization", &format!("Bearer {token}"));
+    }
     decode_response(request.send().await.map_err(|error| error.to_string())?).await
 }
 
-fn with_auth(builder: RequestBuilder, token: &str) -> RequestBuilder {
-    let trimmed = token.trim();
-    if trimmed.is_empty() {
-        builder
-    } else {
-        builder.header("Authorization", &format!("Bearer {trimmed}"))
-    }
+#[cfg(target_arch = "wasm32")]
+fn credential(token: &str, url: &str) -> Result<String, String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha256;
+
+    let Some(raw) = token.strip_prefix("key:") else {
+        return Ok(token.to_owned());
+    };
+    let (id, encoded) = raw
+        .split_once(':')
+        .filter(|(id, secret)| flagon_contracts::admin_key_id_valid(id) && !secret.is_empty())
+        .ok_or("Expected key:<id>:<base64 secret>")?;
+    let secret = STANDARD
+        .decode(encoded)
+        .or_else(|_| STANDARD_NO_PAD.decode(encoded))
+        .map_err(|_| "Invalid signing key")?;
+    let url = web_sys::Url::new(url).map_err(|_| "Invalid API base")?;
+    let target = format!("{}{}", url.pathname(), url.search());
+    let mut random = [0u8; 16];
+    web_sys::window()
+        .ok_or("Missing browser window")?
+        .crypto()
+        .and_then(|crypto| crypto.get_random_values_with_u8_array(&mut random))
+        .map_err(|_| "Unable to generate request nonce")?;
+    let nonce = format!("{:032x}", u128::from_be_bytes(random));
+    let ts = arkret_canonical::Timestamp::now().as_second();
+    let mut mac = Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| "Invalid signing key")?;
+    mac.update(flagon_contracts::admin_signing_input(id, ts, &nonce, "GET", &target).as_bytes());
+    let tag = STANDARD_NO_PAD.encode(mac.finalize().into_bytes());
+    Ok(format!("hmac:{id}:{ts}:{nonce}:{tag}"))
 }
 
 async fn decode_response<T: DeserializeOwned>(response: Response) -> Result<T, String> {

@@ -37,6 +37,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      FLAGON_ADMIN_BIND: 0.0.0.0:7782
       FLAGON_BIND: 0.0.0.0:7781
       # Compose does not inherit unrelated host/.env keys into containers.
       # Require the operator's real current identity rather than placeholders.
@@ -48,9 +49,8 @@ services:
       # what AppConfig falls back to when these envs are unset.
       FLAGON_DB_POOL_MAX_SIZE: "32"
       FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS: "5"
-      # Admin token — operator MUST supply a real value in production
-      # (compose treats unset envs as empty, which disables the admin
-      # face entirely; that's the safe default).
+      # The local stack initializes an empty schema in development mode.
+      # A static bearer is accepted only in this mode.
       FLAGON_ADMIN_TOKEN: ${FLAGON_ADMIN_TOKEN:-}
       FLAGON_DEVELOPMENT_MODE: "true"
       RUST_LOG: "info,server=debug"
@@ -64,6 +64,8 @@ services:
       dockerfile: Dockerfile.admin
       additional_contexts:
         arkret-rust-sdk: ../arkret-rust-sdk
+    environment:
+      FLAGON_ADMIN_UPSTREAM: http://flagon-server:7782
     depends_on:
       - flagon-server
     ports:

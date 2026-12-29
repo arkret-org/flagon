@@ -222,9 +222,19 @@ jobs:
             echo "::error::PostgreSQL never accepted a TCP query against the application database"
             exit 1
           fi
+          docker run --rm --network flagon-ci-net \
+            --entrypoint /usr/local/bin/flagon-index \
+            --env DATABASE_URL=postgres://flagon:flagon@flagon-ci-postgres:5432/flagon_ci \
+            flagon-server:ci migrate
+          docker exec flagon-ci-postgres psql -U flagon -d flagon_ci -v ON_ERROR_STOP=1 -c "
+            CREATE ROLE directory_runtime LOGIN PASSWORD 'ci-only';
+            GRANT USAGE ON SCHEMA public TO directory_runtime;
+            GRANT SELECT ON directory_revision, directory_public_realm_entries, directory_audit, admin_tokens TO directory_runtime;
+            GRANT SELECT, INSERT, DELETE ON directory_cursors TO directory_runtime;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON directory_query_limits TO directory_runtime;"
           docker run --detach --name flagon-ci-server --network flagon-ci-net \
             --health-interval=1s --health-start-period=1s \
-            --env DATABASE_URL=postgres://flagon:flagon@flagon-ci-postgres:5432/flagon_ci \
+            --env DATABASE_URL=postgres://directory_runtime:ci-only@flagon-ci-postgres:5432/flagon_ci \
             --env FLAGON_SERVICE_DID=did:web:flagon.example \
             --env FLAGON_SERVICE_METHOD_HISTORY_HEAD=sha256:1111111111111111111111111111111111111111111111111111111111111111 \
             --env FLAGON_SERVICE_VERSION_ID=1-ci-version \
@@ -255,6 +265,7 @@ jobs:
           docker exec flagon-ci-admin wget --quiet --output-document=/tmp/root.html http://127.0.0.1:8080/
           docker exec flagon-ci-admin wget --quiet --output-document=/tmp/fallback.html http://127.0.0.1:8080/ci-deep-route
           docker exec flagon-ci-admin cmp /tmp/root.html /tmp/fallback.html
+          docker exec flagon-ci-admin wget -S -O /dev/null http://127.0.0.1:8080/ 2>&1 | grep -i "Content-Security-Policy: .*object-src 'none'.*frame-ancestors 'none'"
 
       - name: Scan server image
         uses: aquasecurity/trivy-action@v0.36.0

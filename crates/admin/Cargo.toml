@@ -25,7 +25,10 @@ serde_json.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 glory = { workspace = true, features = ["web"] }
 wasm-bindgen.workspace = true
-web-sys.workspace = true
+web-sys = { workspace = true, features = ["Crypto", "Url", "Location"] }
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
 
 [lints]
 workspace = true

@@ -26,5 +26,5 @@ mod util;
 pub use config::AppConfig;
 pub use db::Db;
 pub use error::ApiErrorCode;
-pub use routing::{metrics_service, router, service};
+pub use routing::{admin_service, metrics_service, router, service};
 pub use state::AppState;

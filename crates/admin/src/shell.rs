@@ -23,7 +23,7 @@ struct VerificationSnapshot {
 struct AuditState {
     base_url: Cage<String>,
     token: Cage<String>,
-    rows: Cage<Vec<AuditEvent>>,
+    window: Cage<AuditWindow>,
     before: Cage<Option<String>>,
     after: Cage<Option<String>>,
     loading: Cage<bool>,
@@ -38,10 +38,16 @@ struct AuditState {
 }
 
 pub fn app(scope: &Scope) -> impl Widget + use<> {
+    #[cfg(target_arch = "wasm32")]
+    let origin = web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let origin = String::new();
     let state = AuditState {
-        base_url: scope.cage("http://localhost:7781".to_owned()),
+        base_url: scope.cage(origin),
         token: scope.cage(String::new()),
-        rows: scope.cage(Vec::new()),
+        window: scope.cage(AuditWindow::default()),
         before: scope.cage(None),
         after: scope.cage(None),
         loading: scope.cage(false),
@@ -57,7 +63,9 @@ pub fn app(scope: &Scope) -> impl Widget + use<> {
     scope.effect(move || {
         let _ = (state.base_url.get(), state.token.get());
         state.generation.revise(|n| *n = n.wrapping_add(1));
-        state.rows.revise(Vec::clear);
+        state
+            .window
+            .revise(|window| *window = AuditWindow::default());
         state.before.revise(|v| *v = None);
         state.after.revise(|v| *v = None);
         state.query_snapshot.revise(|value| *value = None);
@@ -161,7 +169,7 @@ fn audit_panel(scope: &Scope, state: AuditState) -> impl Widget + use<> {
         if state.query_snapshot.get().is_none() {
             "Not loaded".to_owned()
         } else {
-            format!("{} rows", state.rows.with(Vec::len))
+            format!("{} rows", state.window.with(|window| window.rows.len()))
         }
     });
     let query_error = scope.bond(move || {
@@ -276,7 +284,7 @@ fn audit_panel(scope: &Scope, state: AuditState) -> impl Widget + use<> {
                 if let Some(scope) = newer_scope.upgrade() { load(&scope, state, Some("after")); }
             }),
         )),
-        reactive(state.rows, audit_table),
+        reactive(state.window, move |window| audit_pages(state.window, window)),
         reactive(state.query_snapshot, move |snapshot| Box::new(text().class("query-context muted").content(snapshot.unwrap_or_else(|| "No audit query has completed. Choose a connection, then load the log.".to_owned())))),
     ))
 }
@@ -294,10 +302,56 @@ fn query_label(state: AuditState) -> String {
     )
 }
 
-fn combine(rows: &mut Vec<AuditEvent>, events: Vec<AuditEvent>) {
+const MAX_ROWS: usize = 500;
+const PAGE_ROWS: usize = 50;
+const _: () = assert!(PAGE_ROWS < sapid::MAX_TABLE_ROWS);
+
+#[derive(Default, Clone)]
+struct AuditWindow {
+    rows: Rc<Vec<AuditEvent>>,
+    page: usize,
+}
+
+fn audit_pages(source: Cage<AuditWindow>, window: AuditWindow) -> View {
+    let count = window.rows.len();
+    if count <= PAGE_ROWS {
+        return audit_table(Rc::unwrap_or_clone(window.rows));
+    }
+    let start = window.page * PAGE_ROWS;
+    let visible = window.rows[start..(start + PAGE_ROWS).min(count)].to_vec();
+    let pages = (0..count.div_ceil(PAGE_ROWS))
+        .map(|page| {
+            let first = page * PAGE_ROWS;
+            let last = (first + PAGE_ROWS).min(count);
+            sapid::button()
+                .unstyled()
+                .class("button")
+                .label(format!("{}–{}", first + 1, last))
+                .enabled(page != window.page)
+                .on_press(move || source.revise(|current| current.page = page))
+        })
+        .collect::<Vec<_>>();
+    Box::new(view().fill((
+        view().class("limit-presets").fill(pages),
+        audit_table(visible),
+    )))
+}
+
+// Return the new reverse boundary only if that side of the window was evicted.
+fn combine(rows: &mut Vec<AuditEvent>, events: Vec<AuditEvent>, older: bool) -> Option<i64> {
     rows.extend(events);
     rows.sort_by_key(|row| std::cmp::Reverse(row.audit_id));
     rows.dedup_by_key(|row| row.audit_id);
+    if rows.len() <= MAX_ROWS {
+        return None;
+    }
+    if older {
+        rows.drain(..rows.len() - MAX_ROWS);
+        rows.first().map(|row| row.audit_id)
+    } else {
+        rows.truncate(MAX_ROWS);
+        rows.last().map(|row| row.audit_id)
+    }
 }
 
 fn load(scope: &Scope, state: AuditState, direction: Option<&'static str>) {
@@ -345,12 +399,30 @@ fn load(scope: &Scope, state: AuditState, direction: Option<&'static str>) {
                         .revise(|v| *v = "Query changed. Reload to continue.".into());
                     return;
                 }
-                state.rows.revise(|rows| {
+                let older = direction == Some("before");
+                let mut reverse = None;
+                state.window.revise(|window| {
+                    let rows = Rc::make_mut(&mut window.rows);
                     if direction.is_none() {
                         rows.clear();
                     }
-                    combine(rows, payload.events);
+                    reverse = combine(rows, payload.events, older);
+                    window.page = if older {
+                        rows.len().saturating_sub(1) / PAGE_ROWS
+                    } else {
+                        0
+                    };
                 });
+                if let Some(id) = reverse {
+                    let since = state.since.get_untracked();
+                    let boundary = if since.trim().is_empty() {
+                        id.to_string()
+                    } else {
+                        format!("{id}@{}", since.trim())
+                    };
+                    let opposite = if older { state.after } else { state.before };
+                    opposite.revise(|value| *value = Some(boundary));
+                }
                 if direction != Some("after") {
                     state.before.revise(|v| *v = payload.next_before);
                 }
@@ -360,7 +432,7 @@ fn load(scope: &Scope, state: AuditState, direction: Option<&'static str>) {
                 state.status.revise(|value| {
                     *value = format!(
                         "{} audit events loaded{}",
-                        state.rows.with(Vec::len),
+                        state.window.with(|window| window.rows.len()),
                         if payload.has_more || state.before.get_untracked().is_some() {
                             " · more available"
                         } else {
@@ -511,24 +583,25 @@ fn audit_table(rows: Vec<AuditEvent>) -> View {
         ),
     );
     let body = sapid::table_body().rows(rows.into_iter().map(|item| {
-        let full = serde_json::to_string_pretty(&item).expect("audit response serializes as JSON");
-        let resource = item.resource_id.unwrap_or_default();
-        let resource_kind = item.resource_kind.unwrap_or_default();
+        let item = Rc::new(item);
+        let resource = item.resource_id.clone().unwrap_or_default();
+        let resource_kind = item.resource_kind.clone().unwrap_or_default();
         let actor = item
             .actor_id
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default();
         let detail = compact_json(&item.detail);
+        let kind = item.kind.clone();
         sapid::table_row(item.audit_id.to_string()).cells([
             sapid::table_cell("time")
                 .class("mono")
-                .text(item.occurred_at),
+                .text(item.occurred_at.clone()),
             sapid::table_cell("kind").content(move || {
                 sapid::badge()
                     .unstyled()
                     .class(BADGE_NEUTRAL)
-                    .content(item.kind.clone())
+                    .content(kind.clone())
             }),
             sapid::table_cell("resource").content(move || {
                 view().fill((
@@ -539,25 +612,28 @@ fn audit_table(rows: Vec<AuditEvent>) -> View {
                 ))
             }),
             sapid::table_cell("actor").text(actor),
-            sapid::table_cell("detail")
-                .content(move || audit_detail(item.audit_id, detail.clone(), full.clone())),
+            sapid::table_cell("detail").content(move || audit_detail(item.clone(), detail.clone())),
         ])
     }));
     Box::new(
-        view().class("table-wrap").fill(
-            sapid::table("flagon-audit")
-                .unstyled()
-                .head(head)
-                .body(body)
-                .striped(false),
-        ),
+        view()
+            .class("table-wrap")
+            .focus(glory::ui::FocusMode::TabStop)
+            .fill(
+                sapid::table("flagon-audit")
+                    .unstyled()
+                    .head(head)
+                    .body(body)
+                    .striped(false),
+            ),
     )
 }
 
-fn audit_detail(id: i64, summary: String, json: String) -> impl Widget {
+fn audit_detail(item: Rc<AuditEvent>, summary: String) -> impl Widget {
     widget(move |scope| {
         let open = scope.cage(false);
-        let json = json.clone();
+        let id = item.audit_id;
+        let item = item.clone();
         view()
             .class("audit-detail-cell")
             .fill((
@@ -570,7 +646,19 @@ fn audit_detail(id: i64, summary: String, json: String) -> impl Widget {
                     .close_label("Close")
                     .open(open)
                     .on_open_change(move |value| open.revise(|current| *current = value))
-                    .content(move || audit_record_body(json.clone())),
+                    .content(move || {
+                        let item = item.clone();
+                        reactive(open, move |visible| {
+                            if visible {
+                                audit_record_body(
+                                    serde_json::to_string_pretty(&*item)
+                                        .expect("audit record serializes"),
+                                )
+                            } else {
+                                Box::new(group())
+                            }
+                        })
+                    }),
             ))
             .show_in(scope)
     })
@@ -660,11 +748,19 @@ mod query_tests {
             ..Default::default()
         };
         let mut rows = (2..=501).map(event).collect();
-        combine(&mut rows, vec![event(1), event(2)]);
-        combine(&mut rows, vec![event(502)]);
+        assert_eq!(
+            combine(&mut rows, vec![event(1), event(2)], true),
+            Some(500)
+        );
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows.last().unwrap().audit_id, 1);
+        assert_eq!(
+            combine(&mut rows, vec![event(500), event(501), event(502)], false),
+            Some(3)
+        );
         assert_eq!(
             rows.iter().map(|row| row.audit_id).collect::<Vec<_>>(),
-            (1..=502).rev().collect::<Vec<_>>()
+            (3..=502).rev().collect::<Vec<_>>()
         );
     }
     #[test]

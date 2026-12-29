@@ -1,6 +1,6 @@
 //! Authorized search / resolve handlers — spec §9.
 
-mod shared;
+pub(crate) mod shared;
 
 use salvo::prelude::Response;
 

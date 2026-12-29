@@ -62,7 +62,7 @@ See [admin setup](crates/admin/README.md) for the static server, Windows D:
 build paths, and the browser checks.
 
 In development mode, use `FLAGON_ADMIN_TOKEN` as the bearer token in the console. The API base is
-usually `http://localhost:7781` for local development.
+usually `http://localhost:7782` for local development.
 
 ## Validation
 

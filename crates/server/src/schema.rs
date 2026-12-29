@@ -48,6 +48,14 @@ diesel::table! {
         expires_at -> Timestamptz,
         confirmed_public_at -> Nullable<Timestamptz>,
         removed_at -> Nullable<Timestamptz>,
+        revision -> Int8,
+        search_name -> Nullable<Text>,
+    }
+}
+diesel::table! {
+    directory_revision (singleton) {
+        singleton -> Bool,
+        revision -> Int8,
     }
 }
 diesel::table! {
@@ -61,6 +69,7 @@ diesel::table! {
     directory_cursors (handle) {
         handle -> Text,
         expires_ms -> Int8,
+        reader -> Text,
         binding -> Jsonb,
     }
 }
@@ -69,5 +78,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     admin_tokens,
     directory_public_realm_entries,
     directory_query_limits,
-    directory_cursors
+    directory_cursors,
+    directory_revision
 );

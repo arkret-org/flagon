@@ -31,7 +31,7 @@ pub async fn enforce_query_rate_limit(req: &Request, res: &mut Response, state: 
     }
     let ip = resolve_client_ip(req, state);
     let key = format!("query-ip:{ip}");
-    check(state, res, key, max).await
+    check(state, state.db(), res, key, max, "query_ip").await
 }
 
 /// Per-Realm resolve rate limit so one identifier cannot be probed at
@@ -46,7 +46,7 @@ pub async fn enforce_resolve_rate_limit(
         return true;
     }
     let key = format!("query-resolve:{}", resource_id.trim());
-    check(state, res, key, max).await
+    check(state, state.db(), res, key, max, "resolve_resource").await
 }
 
 /// Per-search-needle rate limit. Caps how fast a single query string can be
@@ -61,8 +61,11 @@ pub async fn enforce_search_needle_rate_limit(
     if max == 0 {
         return true;
     }
-    let key = format!("query-search-needle:{needle}");
-    check(state, res, key, max).await
+    let key = format!(
+        "query-search-needle:{}",
+        arkret_canonical::canonical::sha256_hex_from_slices(&[needle.as_bytes()])
+    );
+    check(state, state.db(), res, key, max, "search_needle").await
 }
 
 #[derive(Clone)]
@@ -120,15 +123,38 @@ fn source_stops_at_first_untrusted_peer_and_does_not_skip_invalid_hops() {
     assert_eq!(forwarded_source(&req, &trusted), "unknown");
 }
 
-async fn check(state: &AppState, res: &mut Response, key: String, max: u32) -> bool {
-    match super::shared::admit(state.db(), &key, max, 60).await {
+pub(crate) async fn admin_limit(
+    state: &AppState,
+    req: &Request,
+    res: &mut Response,
+    verify: bool,
+) -> bool {
+    let (name, max) = if verify {
+        ("admin_verify", 6)
+    } else {
+        ("admin_ip", 60)
+    };
+    let key = format!("{name}:{}", resolve_client_ip(req, state));
+    check(state, state.admin_db(), res, key, max, name).await
+}
+
+async fn check(
+    state: &AppState,
+    db: &crate::Db,
+    res: &mut Response,
+    key: String,
+    max: u32,
+    reason: &'static str,
+) -> bool {
+    match super::shared::admit(db, &key, max, 60).await {
         Ok(None) => true,
         Ok(Some(retry_after)) => {
+            state.metrics().increment(reason);
             reject_rate_limited(res, retry_after, "query rate limited");
             false
         }
         Err(error) => {
-            super::shared::unavailable(res, error);
+            super::shared::unavailable(state.metrics(), res, error);
             false
         }
     }
@@ -146,7 +172,7 @@ pub(crate) async fn claim_transport_nonce(
     match super::shared::admit(state.db(), &key, 1, seconds).await {
         Ok(wait) => Some(wait.is_none()),
         Err(error) => {
-            super::shared::unavailable(res, error);
+            super::shared::unavailable(state.metrics(), res, error);
             None
         }
     }

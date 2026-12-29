@@ -2,20 +2,26 @@
 
 `GET /health` reports process liveness; `GET /readyz` checks PostgreSQL
 readiness. Prometheus metrics are on the separate `FLAGON_METRICS_BIND`
-listener (default `127.0.0.1:9095`) at `/metrics`. Only mounted Realm search
-and resolve latency series are emitted. A fresh index is empty until an
-operator explicitly confirms and loads public metadata.
+listener (default `127.0.0.1:9095`) at `/metrics`. Metrics include query latency, HTTP status,
+rejections by reason, active cursor count and capacity. The last audit
+verification gauge is absent until attempted, then 1 for success, 0 for a
+broken chain or -1 for an incomplete scan.
 
 ## Public Realm search
 
-Search matches a literal substring of the public display name. Flagon trims
-outer whitespace and lowercases ASCII letters once for filtering, cursor
-binding and the per-query rate limit. Other letters retain their exact case
-in the cursor and rate-limit key. PostgreSQL matches names case-insensitively
-under the database locale. Percent, underscore, exclamation marks and
-backslashes are ordinary characters. Omitting the query or providing only
-whitespace lists visible entries in Realm ID order. The IP limit also applies
-to these unfiltered pages.
+The SDK trims the required search literal and normalizes it to NFC. Matching,
+rate limiting and cursor binding use the same ICU lowercase and NFC expression.
+Use UTF-8 PostgreSQL with the "und-x-icu" collation. Wildcards in the literal
+have no special meaning. A GIN index on one- and two-character substrings
+handles short terms without changing substring semantics.
+
+A search freezes the committed revision and time of its first page. Any
+later version, withdrawal or expiry hides the old entry on subsequent
+pages. A new search sees fresh confirmations. Cursors bind the authenticated
+reader and service, query and page size. All pages share a five-minute
+deadline. Retries can reuse a live handle even after reading the last page.
+Capacity is 16,384 handles per schema and 2,048 per reader. On exhaustion
+honor the Retry-After header. Issuance reclaims up to 128 expired handles.
 
 Fresh migrations use the PostgreSQL `pg_trgm` extension in the `public` schema.
 Install the extension files on the server. The migration role needs database
@@ -25,7 +31,7 @@ role schema usage for the operator class. Rollback drops the index with its
 table and leaves the shared extension installed.
 
 The partial GIN index narrows rare substring and no-match searches. It costs
-space and additional WAL on maintenance writes. Short terms and punctuation
+space and additional WAL on maintenance writes. Punctuation-only terms
 may have no usable trigrams, so retain the query limits and measure first and
 last pages with representative names before sizing the deployment.
 
@@ -36,11 +42,15 @@ It exposes no HTTP listener, SDK operation, ServiceDescribe write capability,
 callback, or automatic revalidation/renewal worker. The public protocol still
 contains exactly describe, search_realms and resolve_realm.
 
-Start the service once against the current fresh schema to apply its migration.
+Run "flagon-index migrate" as schema owner on a fresh database.
+Grant the online role SELECT on the public index, revision, audit and admin token tables.
+Production startup rejects schema CREATE and write privileges on these tables.
+Disposable development databases with FLAGON_DEVELOPMENT_MODE=true
+apply the embedded migration on startup.
 Give the query role SELECT, INSERT and DELETE on `directory_cursors` and SELECT,
 INSERT, UPDATE and DELETE on `directory_query_limits`. All replicas of the same
 service share these tables. Keep independent deployments in distinct schemas.
-Give the maintenance PostgreSQL role only schema USAGE, SELECT/INSERT/UPDATE/
+Give the maintenance PostgreSQL role schema USAGE, SELECT/UPDATE on `directory_revision`, SELECT/INSERT/UPDATE/
 DELETE on `directory_public_realm_entries`, SELECT/INSERT on `directory_audit`,
 and USAGE on `directory_audit_audit_id_seq`. Do not use the read-service role
 or an audit HTTP bearer as a maintenance credential. Keep database credentials
@@ -51,6 +61,7 @@ For example (substitute the deployed schema and a provisioned login role):
 
 ```sql
 GRANT USAGE ON SCHEMA public TO directory_maintenance;
+GRANT SELECT, UPDATE ON public.directory_revision TO directory_maintenance;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.directory_public_realm_entries TO directory_maintenance;
 GRANT SELECT, INSERT ON public.directory_audit TO directory_maintenance;
 GRANT USAGE ON SEQUENCE public.directory_audit_audit_id_seq TO directory_maintenance;
@@ -90,7 +101,7 @@ configuration-source options. Its command output is JSON. Load returns the
 same four-field public Directory entry read by search/resolve. Remove returns
 `{"hidden":true}`, including for an unknown Realm. Purge returns its row count.
 Failures exit nonzero and commit no index or audit change; retry after correcting
-the input or database privileges. The CLI does not apply migrations itself.
+the input or database privileges. Only the migrate command applies migrations.
 
 A byte-equivalent confirmation retry preserves both `indexed_at` and the absolute
 `expires_at`. A newer confirmation can replace an entry; an older confirmation,

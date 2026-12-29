@@ -182,6 +182,7 @@ impl ReaderKeys {
 pub struct AppConfig {
     pub bind: SocketAddr,
     pub metrics_bind: SocketAddr,
+    pub admin_bind: SocketAddr,
     pub public_base_url: String,
     /// Stable business identity projected from [`Self::service_did`].
     /// This is never interpreted as a network locator.
@@ -197,14 +198,9 @@ pub struct AppConfig {
     pub trust_domain: String,
     pub reader_keys: ReaderKeys,
     pub database_url: String,
-    pub cors_allow_origin: Option<String>,
+    pub cors_allow_origins: Vec<String>,
     pub admin_token: Option<String>,
-    /// A.8.4 — sliding window during which a rotating HMAC token
-    /// remains valid. Defaults to 30 minutes; clients sign
-    /// `HMAC_SHA256(secret, format!("{key_id}:{timestamp}"))` and
-    /// flagon accepts the proof when `now - timestamp <=
-    /// admin_token_rotation_window`. Env:
-    /// `FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS` (default 1800).
+    /// Maximum accepted HMAC clock skew, capped at 60 seconds.
     pub admin_token_rotation_window: std::time::Duration,
     pub development_mode: bool,
 
@@ -241,7 +237,7 @@ pub struct AppConfig {
 #[derive(Clone, Debug)]
 pub struct DbPoolConfig {
     /// Hard ceiling on concurrent Postgres connections this flagon
-    /// instance will open, including admin queries.
+    /// instance will open, excluding the separate admin pool.
     /// Default: 16. Env: `FLAGON_DB_POOL_MAX_SIZE`.
     pub max_size: u32,
     /// How long `pool.get()` waits for an available connection before
@@ -269,6 +265,11 @@ impl AppConfig {
         let bind: SocketAddr = bind
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid FLAGON_BIND={bind}: {e}"))?;
+        let admin_bind = env
+            .get("FLAGON_ADMIN_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:7782".into())
+            .parse()
+            .map_err(|e| anyhow::anyhow!("invalid FLAGON_ADMIN_BIND: {e}"))?;
         let metrics_bind = env
             .get("FLAGON_METRICS_BIND")
             .unwrap_or_else(|_| "127.0.0.1:9095".to_string());
@@ -282,15 +283,15 @@ impl AppConfig {
 
         // The configured identity is the current resolvable DID. Business
         // DTOs and persistence keys use only its adapter-projected core id.
-        let service_did_raw = required_non_empty_env(&env, "FLAGON_SERVICE_DID")?;
+        let service_did_raw = required_non_empty_env(env, "FLAGON_SERVICE_DID")?;
         let service_did = Did::new(service_did_raw.clone())
             .map_err(|error| anyhow::anyhow!("FLAGON_SERVICE_DID is not a valid DID: {error}"))?;
         let service_id = project_did_to_core_id(&service_did).map_err(|error| {
             anyhow::anyhow!("FLAGON_SERVICE_DID has no active method adapter: {error}")
         })?;
         let method_history_head =
-            required_non_empty_env(&env, "FLAGON_SERVICE_METHOD_HISTORY_HEAD")?;
-        let version_id = required_non_empty_env(&env, "FLAGON_SERVICE_VERSION_ID")?;
+            required_non_empty_env(env, "FLAGON_SERVICE_METHOD_HISTORY_HEAD")?;
+        let version_id = required_non_empty_env(env, "FLAGON_SERVICE_VERSION_ID")?;
         let service_resolution = ResolutionCommitment {
             did: service_did.clone(),
             method_history_head,
@@ -313,8 +314,21 @@ impl AppConfig {
             .get("DATABASE_URL")
             .map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?;
 
-        let cors_allow_origin = env.get("FLAGON_CORS_ALLOW_ORIGIN").ok();
-        let development_mode = read_bool(&env, "FLAGON_DEVELOPMENT_MODE", false)?;
+        let mut cors_allow_origins = Vec::new();
+        if let Ok(list) = env.get("FLAGON_CORS_ALLOW_ORIGIN") {
+            for raw in list.split(',').map(str::trim) {
+                let origin = url::Url::parse(raw)
+                    .map_err(|_| anyhow::anyhow!("invalid FLAGON_CORS_ALLOW_ORIGIN"))?;
+                anyhow::ensure!(
+                    matches!(origin.scheme(), "http" | "https")
+                        && !raw.contains('*')
+                        && raw == origin.origin().ascii_serialization(),
+                    "FLAGON_CORS_ALLOW_ORIGIN requires serialized HTTP(S) origins"
+                );
+                cors_allow_origins.push(raw.to_owned());
+            }
+        }
+        let development_mode = read_bool(env, "FLAGON_DEVELOPMENT_MODE", false)?;
         let admin_token = if development_mode {
             env.get("FLAGON_ADMIN_TOKEN")
                 .ok()
@@ -333,26 +347,26 @@ impl AppConfig {
             None
         };
         let admin_token_rotation_window_secs =
-            read_u64(&env, "FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", 1_800)?;
+            read_u64(env, "FLAGON_ADMIN_TOKEN_ROTATION_WINDOW_SECS", 60)?;
         let admin_token_rotation_window =
-            Duration::from_secs(admin_token_rotation_window_secs.max(60));
+            Duration::from_secs(admin_token_rotation_window_secs.clamp(1, 60));
 
         // Query-face rate limit (per IP). Default 600/min keeps every
         // realistic browser dashboard happy while breaking obvious
         // enumeration sweeps. Set to 0 to disable.
         let query_max_queries_per_ip_per_min =
-            read_u64(&env, "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 600)? as u32;
+            read_u32(env, "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", 600)?;
         let query_max_resolves_per_resource_per_min =
-            read_u64(&env, "FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", 120)? as u32;
+            read_u32(env, "FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", 120)?;
 
         // P2E.6 — db pool tunables.
         let defaults = DbPoolConfig::default();
-        let pool_max = read_u64(&env, "FLAGON_DB_POOL_MAX_SIZE", defaults.max_size as u64)? as u32;
+        let pool_max = read_u32(env, "FLAGON_DB_POOL_MAX_SIZE", defaults.max_size)?;
         if pool_max == 0 {
             anyhow::bail!("FLAGON_DB_POOL_MAX_SIZE must be > 0");
         }
         let pool_connection_timeout_secs = read_u64(
-            &env,
+            env,
             "FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS",
             defaults.connection_timeout.as_secs(),
         )?;
@@ -398,6 +412,7 @@ impl AppConfig {
         Ok(Self {
             bind,
             metrics_bind,
+            admin_bind,
             public_base_url,
             service_id,
             service_did,
@@ -408,7 +423,7 @@ impl AppConfig {
                     .unwrap_or_else(|_| "[]".into()),
             )?,
             database_url,
-            cors_allow_origin,
+            cors_allow_origins,
             admin_token,
             admin_token_rotation_window,
             development_mode,
@@ -467,6 +482,11 @@ fn read_bool(env: &Settings, key: &str, default: bool) -> anyhow::Result<bool> {
     }
 }
 
+fn read_u32(env: &Settings, key: &str, default: u32) -> anyhow::Result<u32> {
+    u32::try_from(read_u64(env, key, u64::from(default))?)
+        .map_err(|_| anyhow::anyhow!("{key} exceeds the 32-bit unsigned range"))
+}
+
 fn read_u64(env: &Settings, key: &str, default: u64) -> anyhow::Result<u64> {
     match env.get(key) {
         Ok(v) if v.is_empty() => Ok(default),
@@ -514,7 +534,7 @@ mod tests {
         }
         let good = AppConfig::from_settings(&env)?;
         assert!(good.admin_token.is_none());
-        assert_eq!(good.admin_token_rotation_window, Duration::from_secs(60));
+        assert_eq!(good.admin_token_rotation_window, Duration::from_secs(1));
         assert_eq!(good.trusted_proxy.as_ref().unwrap().len(), 2);
         for (key, invalid, restore) in [
             ("FLAGON_BIND", "invalid", "127.0.0.1:7781"),
@@ -524,6 +544,16 @@ mod tests {
             ("FLAGON_TRUST_DOMAIN", "bad", "ak:trust_domain:local.test"),
             ("FLAGON_DEVELOPMENT_MODE", "maybe", "false"),
             ("FLAGON_DB_POOL_MAX_SIZE", "0", "2"),
+            (
+                "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN",
+                "4294967296",
+                "100",
+            ),
+            (
+                "FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN",
+                "4294967296",
+                "20",
+            ),
             ("FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS", "0", "1"),
             ("FLAGON_TRUSTED_PROXY", "localhost", "127.0.0.1, ::1"),
             (

@@ -14,10 +14,11 @@ Search and resolve read only
 from `directory_public_realm_entries`; a fresh installation starts with zero
 rows. Legacy source-ref projections are never copied into that table.
 
-The initial schema creates only the public Realm table, `admin_tokens`, and
-`directory_audit` (plus Diesel's migration ledger). The latter two are
-operational, not public discovery resources. The admin HTTP surface supports
-audit feed and digest-chain verification only; it cannot edit Realm metadata.
+The private revision counter orders index changes in commit order.
+The online service writes only shared cursor and rate-limit state, including
+nonce claims. It reads audit events and credentials through a separate pool
+on the operator listener. Only the maintenance process changes Realm rows
+and appends audit events in the same transaction.
 
 No announce/withdraw admission, callback, exact committed-event resolve,
 PCD/PSI, or Organization/Actor/Applet/Handle discovery route is mounted. The

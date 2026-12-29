@@ -51,12 +51,12 @@ serde_json.workspace = true
 serde_norway = { workspace = true, optional = true }
 sha2.workspace = true
 tokio.workspace = true
+url.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 arkret-signatures = { workspace = true, features = ["signer"] }
-url.workspace = true
 arkret-wire = { workspace = true, features = ["test-support"] }
 
 salvo = { workspace = true, features = ["test"] }

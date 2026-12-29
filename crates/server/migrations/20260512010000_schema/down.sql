@@ -7,5 +7,9 @@ DROP TABLE IF EXISTS directory_query_limits;
 DROP TABLE IF EXISTS directory_cursors;
 -- Dropping the table removes its index. Other applications may use pg_trgm.
 DROP TABLE IF EXISTS directory_public_realm_entries;
+DROP FUNCTION IF EXISTS directory_short_terms(TEXT);
+DROP FUNCTION IF EXISTS directory_fold(TEXT);
+DROP FUNCTION IF EXISTS stamp_directory_revision();
+DROP TABLE IF EXISTS directory_revision;
 DROP TYPE IF EXISTS audit_event_kind;
 DROP TYPE IF EXISTS resource_kind;

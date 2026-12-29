@@ -1,9 +1,7 @@
 # flagon diesel migrations
 
-This directory holds the Diesel migrations applied by the `server` binary.
-Each migration is a pair of `up.sql` / `down.sql`. They are embedded via
-`diesel_migrations::embed_migrations!` and run automatically at startup
-(`Db::run_migrations`), so there is no separate migrate subcommand.
+Run the embedded migrations with the offline command "flagon-index migrate".
+Use a schema owner for this step. Production startup checks the schema and runtime privileges. Development mode initializes disposable test databases.
 
 See `diesel.toml` at the repo root for the migrations directory binding used
 by the offline `diesel` CLI (`diesel print-schema`).

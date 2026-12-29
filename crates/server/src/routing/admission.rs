@@ -21,7 +21,7 @@ fn reject(res: &mut Response, status: StatusCode, code: &'static str) -> bool {
 pub(super) async fn admit(
     operation: ServiceOperationId,
     req: &mut Request,
-    depot: &Depot,
+    depot: &mut Depot,
     res: &mut Response,
 ) -> bool {
     let mut total = 0;
@@ -116,12 +116,15 @@ pub(super) async fn admit(
     if !rate_limit::enforce_query_rate_limit(req, res, state).await {
         return false;
     }
-    let digest = match verify(req, &body, state.config()) {
-        Ok(digest) => digest,
+    let (reader, digest) = match verify(req, &body, state.config()) {
+        Ok(verified) => verified,
         Err(code) => return reject(res, StatusCode::UNAUTHORIZED, code),
     };
     match rate_limit::claim_transport_nonce(state, res, &digest).await {
-        Some(true) => true,
+        Some(true) => {
+            depot.insert_typed(reader);
+            true
+        }
         Some(false) => reject(
             res,
             StatusCode::UNAUTHORIZED,
@@ -133,7 +136,11 @@ pub(super) async fn admit(
 
 const INVALID: &str = ReasonCode::HTTP_SIGNATURE_INVALID;
 
-fn verify(req: &Request, body: &[u8], cfg: &AppConfig) -> Result<String, &'static str> {
+fn verify(
+    req: &Request,
+    body: &[u8],
+    cfg: &AppConfig,
+) -> Result<(crate::query::realm::VerifiedReader, String), &'static str> {
     let one = |name: &str| {
         let mut values = req.headers().get_all(name).iter();
         let first = values
@@ -240,12 +247,17 @@ fn verify(req: &Request, body: &[u8], cfg: &AppConfig) -> Result<String, &'stati
     )
     .map_err(|_| INVALID)?;
     let proof = verified.signature_input;
-    // Hash before entering the case-insensitive rate-limit namespace.
-    Ok(arkret_canonical::canonical::sha256_hex_from_slices(&[
-        source.as_bytes(),
-        b"\0",
-        proof.key_id.as_bytes(),
-        b"\0",
-        proof.nonce.as_bytes(),
-    ]))
+    Ok((
+        crate::query::realm::VerifiedReader {
+            source: pin.source.clone(),
+            domain: pin.domain.clone(),
+        },
+        arkret_canonical::canonical::sha256_hex_from_slices(&[
+            source.as_bytes(),
+            b"\0",
+            proof.key_id.as_bytes(),
+            b"\0",
+            proof.nonce.as_bytes(),
+        ]),
+    ))
 }

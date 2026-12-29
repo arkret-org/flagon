@@ -19,5 +19,6 @@ until docker compose exec -T postgres pg_isready -U flagon -d flagon >/dev/null 
   sleep 1
 done
 
+export FLAGON_DEVELOPMENT_MODE="${FLAGON_DEVELOPMENT_MODE:-true}"
 echo "Starting flagon on ${FLAGON_BIND}"
 exec cargo run -p server

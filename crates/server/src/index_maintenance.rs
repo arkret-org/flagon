@@ -18,7 +18,7 @@ use crate::audit::{self, ActorIdentity, AuditEventKind, DirectoryResourceKindDb}
 
 /// Deployment policy, not an Arkret wire/profile lifetime.
 pub const MAX_CONFIRMATION_SECONDS: i64 = 24 * 60 * 60;
-pub const USAGE: &str = "flagon-index [--config FILE] [--no-env-overrides] load FILE --confirm-public | remove REALM_ID --reason TEXT | purge-expired --reason TEXT";
+pub const USAGE: &str = "flagon-index [--config FILE] [--no-env-overrides] migrate | load FILE --confirm-public | remove REALM_ID --reason TEXT | purge-expired --reason TEXT";
 
 /// Private operator input. Protocol objects remain SDK-owned and closed.
 #[derive(Debug, Clone, Deserialize)]
@@ -57,6 +57,7 @@ impl PublicIndexConfirmation {
 
 #[derive(Debug)]
 pub enum MaintenanceCommand {
+    Migrate,
     Load {
         record: Box<PublicIndexConfirmation>,
         confirm_public: bool,
@@ -96,6 +97,7 @@ pub fn command_from_args(args: &[String]) -> anyhow::Result<MaintenanceCommand> 
         index += 1;
     }
     match positional.as_slice() {
+        ["migrate"] => Ok(MaintenanceCommand::Migrate),
         ["load", path, "--confirm-public"] => {
             let mut bytes = Vec::new();
             std::fs::File::open(path)?
@@ -167,6 +169,7 @@ pub async fn execute(db: &Db, command: MaintenanceCommand) -> anyhow::Result<Val
         let identity = json!({"database":context.database,"role":context.role,"login_role":context.login_role});
         let credential = format!("postgresql:{}", crate::util::lower_hex(&Sha256::digest(arkret_canonical::canonical::canonical_json_bytes(&identity)?)));
         let (kind, resource, detail, result) = match command {
+            MaintenanceCommand::Migrate => bail!("migrate requires an offline connection"),
             MaintenanceCommand::Load { record, .. } => {
                 record.validate(context.now)?;
                 let metadata = serde_json::to_value(&record.public_metadata)?;

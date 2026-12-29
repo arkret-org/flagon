@@ -1,4 +1,4 @@
-//! Horme query providers, explicit transaction leases, and boot-time migrations.
+//! Horme query providers, explicit transaction leases, and offline migrations.
 
 use diesel_async::async_connection_wrapper::AsyncConnectionWrapper;
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
@@ -41,13 +41,33 @@ impl Db {
     /// pool sizing. Prefer [`Db::connect_with`] in production paths so
     /// the operator's [`DbPoolConfig`] env overrides land on the pool.
     pub fn connect(database_url: &str) -> anyhow::Result<Self> {
-        Self::connect_with(database_url, &DbPoolConfig::default())
+        Self::pool_with_timeout(
+            database_url,
+            &DbPoolConfig::default(),
+            "SET statement_timeout = '30s'",
+        )
     }
 
     /// Build a connection pool against `database_url` with explicit
     /// pool tunables (P2E.6). Honours `max_size` and `connection_timeout`
     /// from the config; see `docs/scaling.md` for sizing guidance.
     pub fn connect_with(database_url: &str, pool: &DbPoolConfig) -> anyhow::Result<Self> {
+        Self::pool_with_timeout(database_url, pool, "SET statement_timeout = '3s'")
+    }
+
+    pub fn admin(database_url: &str, config: &DbPoolConfig) -> anyhow::Result<Self> {
+        let pool = DbPoolConfig {
+            max_size: 4,
+            ..config.clone()
+        };
+        Self::pool_with_timeout(database_url, &pool, "SET statement_timeout = '15s'")
+    }
+
+    fn pool_with_timeout(
+        database_url: &str,
+        pool: &DbPoolConfig,
+        statement: &'static str,
+    ) -> anyhow::Result<Self> {
         let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(database_url);
         let pool = Pool::builder(manager)
             .max_size(pool.max_size as usize)
@@ -57,18 +77,48 @@ impl Db {
                 recycle: Some(pool.connection_timeout),
             })
             .runtime(deadpool::Runtime::Tokio1)
-            .post_create(diesel_async::pooled_connection::deadpool::Hook::async_fn(|conn: &mut AsyncPgConnection, _| Box::pin(async move {
-                tokio::time::timeout(std::time::Duration::from_secs(5), conn.batch_execute("SET statement_timeout = '30s'; SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '60s';"))
+            .post_create(diesel_async::pooled_connection::deadpool::Hook::async_fn(move |conn: &mut AsyncPgConnection, _| Box::pin(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(5), conn.batch_execute(&format!("{statement}; SET lock_timeout = '3s'; SET idle_in_transaction_session_timeout = '30s';")))
                     .await.map_err(|_| diesel_async::pooled_connection::deadpool::HookError::Message("database session setup timed out".into()))?
                     .map_err(|error| diesel_async::pooled_connection::deadpool::HookError::Backend(diesel_async::pooled_connection::PoolError::QueryError(error)))?;
                 Ok(())
             })))
             .build()
-            .map_err(|e| anyhow::anyhow!("connect to {database_url}: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("create database pool: {e}"))?;
         Ok(Self { pool })
     }
 
-    /// Apply all pending embedded migrations. Called once at boot in main.
+    /// Check the schema and reject privileged online roles before binding.
+    pub async fn check_runtime_role(&self) -> anyhow::Result<()> {
+        let mut conn = self.get().await?;
+        conn.batch_execute("DO $$
+            DECLARE rel regclass;
+            BEGIN
+                IF has_schema_privilege(current_schema(), 'CREATE') THEN
+                    RAISE EXCEPTION 'runtime role must not own or create schema objects';
+                END IF;
+                FOREACH rel IN ARRAY ARRAY['directory_public_realm_entries'::regclass,
+                    'directory_revision'::regclass, 'directory_audit'::regclass, 'admin_tokens'::regclass]
+                LOOP
+                    IF NOT has_table_privilege(rel,'SELECT') OR has_table_privilege(rel,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                       OR has_any_column_privilege(rel,'INSERT,UPDATE') THEN
+                        RAISE EXCEPTION 'runtime role requires read-only access to %', rel;
+                    END IF;
+                END LOOP;
+                IF EXISTS (
+                    SELECT FROM (VALUES ('directory_cursors'), ('directory_query_limits')) AS state(name)
+                    CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('DELETE')) AS required(privilege)
+                    WHERE NOT has_table_privilege(state.name, required.privilege)
+                ) OR NOT has_table_privilege('directory_query_limits','UPDATE') THEN
+                    RAISE EXCEPTION 'missing cursor or rate-limit privileges';
+                END IF;
+                PERFORM revision FROM directory_revision;
+                IF NOT FOUND THEN RAISE EXCEPTION 'missing directory revision'; END IF;
+            END $$").await.map_err(|e| anyhow::anyhow!("check runtime grants and run flagon-index migrate as owner: {e}"))?;
+        Ok(())
+    }
+
+    /// Apply all pending embedded migrations offline or in development.
     ///
     /// `diesel_migrations` requires a synchronous `MigrationHarness`, so we
     /// drive it through [`AsyncConnectionWrapper`] on a blocking thread

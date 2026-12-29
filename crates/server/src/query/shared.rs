@@ -1,11 +1,12 @@
 //! Cross-replica public query state. The protocol codec and binding checks stay in the SDK.
 use std::time::Duration;
 
+use arkret_server::cursor_authority::CursorMintError;
 use arkret_server::{
     CursorAuthority, CursorAuthorityError, CursorBindingContext, CursorBindingRecord,
 };
 use diesel::sql_query;
-use diesel::sql_types::{BigInt, Jsonb, Text};
+use diesel::sql_types::{Array, BigInt, Jsonb, Text};
 use diesel_async::AsyncConnection;
 use horme::{OptionalExtension, RunQueryDsl};
 use salvo::prelude::Response;
@@ -13,22 +14,43 @@ use serde_json::Value;
 
 use crate::Db;
 
-#[derive(diesel::QueryableByName)]
-struct Binding {
-    #[diesel(sql_type = Jsonb)]
-    binding: Value,
+#[allow(
+    clippy::redundant_field_names,
+    reason = "Diesel QueryableByName generates redundant initializers in this row mapping."
+)]
+mod rows {
+    use super::*;
+    #[derive(diesel::QueryableByName)]
+    pub(super) struct Binding {
+        #[diesel(sql_type = Jsonb)]
+        pub(super) binding: Value,
+    }
+
+    #[derive(diesel::QueryableByName)]
+    pub(super) struct Counter {
+        #[diesel(sql_type = BigInt)]
+        pub(super) n: i64,
+    }
+
+    #[derive(diesel::QueryableByName)]
+    pub(super) struct Capacity {
+        #[diesel(sql_type = BigInt)]
+        pub(super) total: i64,
+        #[diesel(sql_type = BigInt)]
+        pub(super) personal: i64,
+        #[diesel(sql_type = BigInt)]
+        pub(super) earliest: i64,
+        #[diesel(sql_type = BigInt)]
+        pub(super) reader_earliest: i64,
+    }
 }
-#[derive(diesel::QueryableByName)]
-struct Counter {
-    #[diesel(sql_type = BigInt)]
-    n: i64,
-}
+use rows::{Binding, Capacity, Counter};
 
 pub(super) async fn resolve(
     db: &Db,
     token: &str,
     context: &CursorBindingContext,
-) -> anyhow::Result<Result<Value, CursorAuthorityError>> {
+) -> anyhow::Result<Result<(Value, i64), CursorAuthorityError>> {
     let cursor = match CursorAuthority::decode_stream(token) {
         Ok(cursor) => cursor,
         Err(error) => return Ok(Err(error)),
@@ -41,69 +63,155 @@ pub(super) async fn resolve(
     let record: Option<CursorBindingRecord> = row
         .map(|row| serde_json::from_value(row.binding))
         .transpose()?;
-    Ok(CursorAuthority::resolve_stream(
-        &cursor,
-        context,
-        record.as_ref(),
-    ))
+    Ok(
+        CursorAuthority::resolve_stream(&cursor, context, record.as_ref())
+            .map(|value| (value, cursor.expires_at.as_millisecond())),
+    )
+}
+
+pub(crate) const CAPACITY: i64 = 16_384;
+const PER_READER: i64 = 2_048;
+
+pub(crate) async fn active_cursors(db: &Db) -> anyhow::Result<i64> {
+    Ok(
+        sql_query("SELECT count(*) AS n FROM directory_cursors WHERE expires_ms > $1")
+            .bind::<BigInt, _>(arkret_canonical::Timestamp::now().as_millisecond())
+            .get_result::<Counter>(&mut *db.get().await?)
+            .await?
+            .n,
+    )
 }
 
 pub(super) async fn mint(
     db: &Db,
     context: CursorBindingContext,
-    position: Value,
-) -> anyhow::Result<String> {
+    position: &super::realm::SearchCursor,
+    expires_ms: i64,
+    entries: &[arkret_models_discovery::PublicRealmDirectoryEntry],
+) -> anyhow::Result<Result<String, CursorMintError>> {
     let mut conn = db.get().await?;
-    conn.transaction::<_, anyhow::Error,_>(async move |conn| {
-        // Serialize admission only, so readers never wait behind the capacity check.
-        sql_query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))").execute(conn).await?;
-        let (token, record) = CursorAuthority::mint_stream(context, position, 3_600_000)?;
-        sql_query("DELETE FROM directory_cursors WHERE expires_ms <= $1").bind::<BigInt,_>(record.issued_at_ms).execute(conn).await?;
-        let used = sql_query("SELECT count(*) AS n FROM directory_cursors").get_result::<Counter>(conn).await?;
-        anyhow::ensure!(used.n < 16_384,"directory cursor capacity exhausted");
-        sql_query("INSERT INTO directory_cursors(handle,expires_ms,binding) VALUES($1,$2,$3)")
-            .bind::<Text,_>(&record.handle).bind::<BigInt,_>(record.expires_at_ms)
-            .bind::<Jsonb,_>(serde_json::to_value(&record)?).execute(conn).await?;
-        Ok(token)
-    }).await
+    conn.transaction(async move |conn| {
+        mint_in_transaction(conn, context, position, expires_ms, entries).await
+    })
+    .await
 }
 
-pub(super) async fn admit(
+async fn mint_in_transaction(
+    conn: &mut diesel_async::AsyncPgConnection,
+    context: CursorBindingContext,
+    position: &super::realm::SearchCursor,
+    expires_ms: i64,
+    entries: &[arkret_models_discovery::PublicRealmDirectoryEntry],
+) -> anyhow::Result<Result<String, CursorMintError>> {
+    sql_query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema()::text || '.directory_cursors', 0))").execute(conn).await?;
+    let now = arkret_canonical::Timestamp::now().as_millisecond();
+    if now >= expires_ms {
+        return Ok(Err(CursorMintError::Invalid(CursorAuthorityError::Expired)));
+    }
+    sql_query("DELETE FROM directory_cursors WHERE handle IN
+            (SELECT handle FROM directory_cursors WHERE expires_ms <= $1 ORDER BY expires_ms LIMIT 128)")
+            .bind::<BigInt, _>(now).execute(conn).await?;
+    let usage = sql_query(
+        "SELECT count(*) AS total,
+            count(*) FILTER (WHERE reader = $1) AS personal,
+            coalesce(min(expires_ms),0) AS earliest,
+            coalesce(min(expires_ms) FILTER (WHERE reader = $1),0) AS reader_earliest
+            FROM directory_cursors WHERE expires_ms > $2",
+    )
+    .bind::<Text, _>(&context.binding_subject)
+    .bind::<BigInt, _>(now)
+    .get_result::<Capacity>(conn)
+    .await?;
+    let next = if usage.personal >= PER_READER {
+        usage.reader_earliest
+    } else if usage.total >= CAPACITY {
+        usage.earliest
+    } else {
+        0
+    };
+    if next > now {
+        return Ok(Err(CursorMintError::CapacityExhausted {
+            retry_after_ms: (next - now) as u64,
+        }));
+    }
+    let (token, record) = match CursorAuthority::mint_stream_until(
+        context,
+        serde_json::to_value(position)?,
+        expires_ms,
+    ) {
+        Ok(pair) => pair,
+        Err(error) => return Ok(Err(CursorMintError::Invalid(error))),
+    };
+    // Waiting on admission can outlive an entry or its public confirmation.
+    // Check every returned ID in the same statement that persists the handle.
+    let ids: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.realm_id.as_str())
+        .collect();
+    let inserted = sql_query("INSERT INTO directory_cursors(handle,expires_ms,reader,binding)
+            SELECT $1,$2,$3,$4 WHERE cardinality($5::text[]) = (
+                SELECT count(*) FROM directory_public_realm_entries
+                WHERE realm_id = ANY($5) AND revision <= $6 AND removed_at IS NULL
+                AND confirmed_public_at <= statement_timestamp() AND expires_at > statement_timestamp()
+            )")
+            .bind::<Text, _>(&record.handle).bind::<BigInt, _>(record.expires_at_ms)
+            .bind::<Text, _>(&record.context.binding_subject)
+            .bind::<Jsonb,_>(serde_json::to_value(&record)?)
+            .bind::<Array<Text>,_>(ids)
+            .bind::<BigInt, _>(position.revision)
+            .execute(conn).await?;
+    anyhow::ensure!(
+        inserted == 1,
+        "public entries changed during cursor admission"
+    );
+    Ok(Ok(token))
+}
+
+pub(crate) async fn admit(
     db: &Db,
     key: &str,
     max: u32,
     seconds: i64,
 ) -> anyhow::Result<Option<Duration>> {
-    let row = sql_query("WITH cleanup AS (
+    let sql = "WITH cleanup AS (
         DELETE FROM directory_query_limits WHERE bucket IN (
           SELECT bucket FROM directory_query_limits WHERE until_at <= statement_timestamp()
-          AND bucket <> sha256(convert_to(lower($1),'UTF8')) ORDER BY until_at LIMIT 32 FOR UPDATE SKIP LOCKED
+          AND bucket <> sha256(convert_to($1,'UTF8')) ORDER BY until_at LIMIT 32 FOR UPDATE SKIP LOCKED
         )
     ), hit AS (
         INSERT INTO directory_query_limits(bucket,until_at,hits)
-        VALUES(sha256(convert_to(lower($1),'UTF8')), statement_timestamp()+$3::bigint*interval '1 second',1)
+        VALUES(sha256(convert_to($1,'UTF8')), statement_timestamp()+$3::bigint*interval '1 second',1)
         ON CONFLICT (bucket) DO UPDATE SET
             hits=CASE WHEN directory_query_limits.until_at <= statement_timestamp() THEN 1 ELSE least(directory_query_limits.hits+1,$2+1) END,
             until_at=CASE WHEN directory_query_limits.until_at <= statement_timestamp() THEN excluded.until_at ELSE directory_query_limits.until_at END
         RETURNING hits,until_at
-    ) SELECT CASE WHEN hits > $2 THEN greatest(1,ceil(extract(epoch FROM until_at-statement_timestamp())))::bigint ELSE 0 END AS n FROM hit")
-        .bind::<Text,_>(key).bind::<BigInt,_>(i64::from(max)).bind::<BigInt,_>(seconds).get_result::<Counter>(&mut *db.get().await?).await?;
+    ) SELECT CASE WHEN hits > $2 THEN greatest(1,ceil(extract(epoch FROM until_at-statement_timestamp())))::bigint ELSE 0 END AS n FROM hit";
+    let row = sql_query(sql)
+        .bind::<Text, _>(key)
+        .bind::<BigInt, _>(i64::from(max))
+        .bind::<BigInt, _>(seconds)
+        .get_result::<Counter>(&mut *db.get().await?)
+        .await?;
     Ok((row.n > 0).then(|| Duration::from_secs(row.n as u64)))
 }
 
-pub(super) fn unavailable(res: &mut Response, error: anyhow::Error) {
+pub(crate) fn unavailable(
+    metrics: &crate::observability::Metrics,
+    res: &mut Response,
+    error: anyhow::Error,
+) {
+    metrics.increment("database");
     tracing::warn!(%error,"directory query state unavailable");
-    res.headers_mut().insert(
-        salvo::http::header::RETRY_AFTER,
-        salvo::http::header::HeaderValue::from_static("1"),
-    );
+    busy(res, 1, "directory query state unavailable");
+}
+
+pub(crate) fn busy(res: &mut Response, seconds: u64, message: &'static str) {
+    res.headers_mut()
+        .insert(salvo::http::header::RETRY_AFTER, seconds.max(1).into());
     crate::error::render_problem(
         res,
         salvo::http::StatusCode::SERVICE_UNAVAILABLE,
-        arkret_wire::Problem::from_code(
-            arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE,
-            "directory query state unavailable",
-        )
-        .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+        arkret_wire::Problem::from_code(arkret_wire::ErrorCode::TEMPORARILY_UNAVAILABLE, message)
+            .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
     );
 }

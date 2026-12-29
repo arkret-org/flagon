@@ -24,7 +24,12 @@ fn main() -> anyhow::Result<()> {
 
 async fn run(config: AppConfig) -> anyhow::Result<()> {
     let db = Db::connect_with(&config.database_url, &config.db_pool)?;
-    db.run_migrations(&config.database_url).await?;
+    // Disposable development harnesses provision an empty database.
+    if config.development_mode {
+        db.run_migrations(&config.database_url).await?;
+    } else {
+        db.check_runtime_role().await?;
+    }
     let state = AppState::new(config.clone(), db)?;
 
     let metrics_acceptor = TcpListener::new(config.metrics_bind.to_string())
@@ -32,7 +37,9 @@ async fn run(config: AppConfig) -> anyhow::Result<()> {
         .await;
     let metrics_server = Server::new(metrics_acceptor);
     let metrics_handle = metrics_server.handle();
-    let _metrics_task = tokio::spawn(metrics_server.serve(metrics_service(state.clone())));
+    let admin_server = Server::new(TcpListener::new(config.admin_bind.to_string()).bind().await);
+    let admin_handle = admin_server.handle();
+    info!(bind = %config.admin_bind, "flagon audit listener starting");
     info!(bind = %config.metrics_bind, "flagon metrics listener starting");
 
     let acceptor = TcpListener::new(config.bind.to_string()).bind().await;
@@ -48,10 +55,16 @@ async fn run(config: AppConfig) -> anyhow::Result<()> {
     let handle = server.handle();
     tokio::spawn(async move {
         shutdown_signal().await;
-        handle.stop_graceful(None);
-        metrics_handle.stop_graceful(None);
+        let grace = Some(std::time::Duration::from_secs(15));
+        handle.stop_graceful(grace);
+        admin_handle.stop_graceful(grace);
+        metrics_handle.stop_graceful(grace);
     });
-    server.serve(service(state)).await;
+    tokio::join!(
+        server.serve(service(state.clone())),
+        admin_server.serve(server::admin_service(state.clone())),
+        metrics_server.serve(metrics_service(state)),
+    );
     info!("flagon stopped");
     Ok(())
 }

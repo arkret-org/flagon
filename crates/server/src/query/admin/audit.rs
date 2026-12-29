@@ -30,7 +30,7 @@ struct AuditQuery {
 
 #[derive(Debug, PartialEq)]
 enum Direction {
-    History(Option<i64>),
+    History(Option<Timestamp>, Option<i64>),
     Newer(Option<Timestamp>, i64),
 }
 
@@ -41,6 +41,13 @@ fn cursor(raw: &str) -> Result<i64, String> {
         .ok_or_else(|| "expected a positive audit ID".to_owned())
 }
 
+fn position(raw: &str) -> Result<(i64, Option<Timestamp>), String> {
+    match raw.split_once('@') {
+        Some((id, lower)) => Ok((cursor(id)?, Some(parse_since(lower)?))),
+        None => Ok((cursor(raw)?, None)),
+    }
+}
+
 impl AuditQuery {
     fn direction(&self) -> Result<Direction, String> {
         match (
@@ -48,13 +55,14 @@ impl AuditQuery {
             self.after.as_deref(),
             self.since.as_deref(),
         ) {
-            (before, None, None) => Ok(Direction::History(before.map(cursor).transpose()?)),
+            (None, None, None) => Ok(Direction::History(None, None)),
+            (Some(before), None, None) => {
+                let (id, lower) = position(before)?;
+                Ok(Direction::History(lower, Some(id)))
+            }
             (None, Some(after), None) => {
-                let (id, since) = match after.split_once('@') {
-                    Some((id, lower)) => (id, Some(parse_since(lower)?)),
-                    None => (after, None),
-                };
-                Ok(Direction::Newer(since, cursor(id)?))
+                let (id, since) = position(after)?;
+                Ok(Direction::Newer(since, id))
             }
             (None, None, Some(since)) => Ok(Direction::Newer(Some(parse_since(since)?), 0)),
             _ => Err("specify only one of before, after and since".into()),
@@ -124,19 +132,19 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
             let has_more = rows.len() > limit as usize;
             rows.truncate(limit as usize);
             let position = |row: &AuditDbRow| match direction {
-                Direction::Newer(Some(lower), _) => {
+                Direction::Newer(Some(lower), _) | Direction::History(Some(lower), _) => {
                     format!("{}@{}", row.audit_id, lower.format_rfc3339(true))
                 }
                 _ => row.audit_id.to_string(),
             };
-            let next_before = if has_more && matches!(direction, Direction::History(_)) {
+            let next_before = if has_more && matches!(direction, Direction::History(..)) {
                 rows.last().map(position)
             } else {
                 None
             };
             let next_after = match direction {
-                Direction::History(None) => rows.first().map(position),
-                Direction::History(Some(_)) => None,
+                Direction::History(_, None) => rows.first().map(position),
+                Direction::History(_, Some(_)) => None,
                 Direction::Newer(..) => rows.last().map(position).or(query.after),
             };
             let events: Result<Vec<_>, _> = rows.into_iter().map(AuditEvent::try_from).collect();
@@ -168,7 +176,7 @@ pub async fn audit_feed(req: &mut Request, depot: &mut Depot, res: &mut Response
     )
 )]
 #[cfg_attr(not(feature = "openapi"), handler)]
-pub async fn audit_chain_verify(depot: &mut Depot, res: &mut Response) {
+pub async fn audit_chain_verify(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let state = match depot.get_typed::<AppState>() {
         Ok(s) => s.clone(),
         Err(_) => {
@@ -182,10 +190,23 @@ pub async fn audit_chain_verify(depot: &mut Depot, res: &mut Response) {
         return;
     }
 
-    match crate::audit::verify_chain(state.db()).await {
-        Ok(outcome) => res.render(Json(outcome)),
+    if !crate::query::rate_limit::admin_limit(&state, req, res, true).await {
+        return;
+    }
+    let Some(_guard) = state.try_verify() else {
+        state.metrics().increment("audit_busy");
+        crate::query::shared::busy(res, 5, "audit verification already running");
+        return;
+    };
+    match crate::audit::verify_chain(state.admin_db()).await {
+        Ok(outcome) => {
+            state.metrics().verification(Some(outcome.ok));
+            res.render(Json(outcome));
+        }
         Err(error) => {
-            ApiErrorCode::InternalError.render(res, format!("audit chain verify: {error}"))
+            state.metrics().verification(None);
+            tracing::warn!(%error, "audit verification incomplete");
+            crate::query::shared::busy(res, 5, "audit verification incomplete");
         }
     }
 }
@@ -197,10 +218,13 @@ async fn load_audit_rows(
 ) -> anyhow::Result<Vec<AuditDbRow>> {
     use crate::schema::directory_audit::dsl as a;
 
-    let mut conn = state.db().queries();
+    let mut conn = state.admin_db().queries();
     let mut query = a::directory_audit.into_boxed();
     match *direction {
-        Direction::History(before) => {
+        Direction::History(since, before) => {
+            if let Some(lower) = since {
+                query = query.filter(a::occurred_at.gt(lower));
+            }
             if let Some(id) = before {
                 query = query.filter(a::audit_id.lt(id));
             }

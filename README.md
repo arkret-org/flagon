@@ -23,7 +23,7 @@ protocol and remain unknown to this service.
 - `POST /_arkret/find/directory/realms/search` and `POST /_arkret/find/directory/realms/resolve`:
   public Realm metadata reads. With a fresh database they return no results.
 - `GET /_flagon/admin/audit` and `audit/verify`: authenticated, read-only
-  operator audit feed and digest-chain verification. History follows descending audit IDs, independently of wall-clock changes.
+  operator audit feed and digest-chain verification on the separate admin listener (default `127.0.0.1:7782`). History follows descending audit IDs, independently of wall-clock changes.
   Pass `next_before` as `before` to page backward. Keep the initial `next_after`
   and pass it as `after` for ascending updates, advancing only after consuming
   a page. `since` starts an ascending read after an RFC3339 timestamp. The returned
@@ -44,12 +44,15 @@ non-Realm query route is mounted.
 Install Rust and PostgreSQL, copy `.env.example` to `.env`, and set
 `DATABASE_URL`, `FLAGON_SERVICE_DID`, plus operator-verified
 `FLAGON_SERVICE_METHOD_HISTORY_HEAD` and `FLAGON_SERVICE_VERSION_ID`. These
-commitments must not be guessed from the DID text. The fresh-install squash
-migration is auto-applied at startup. It requires PostgreSQL's
+commitments must not be guessed from the DID text. For a disposable local
+database, set `FLAGON_DEVELOPMENT_MODE=true` and run `cargo run -p server`.
+Production requires two database roles. See [role grants](docs/operations.md#private-index-maintenance).
+Use a UTF-8 PostgreSQL database with ICU and the
 [`pg_trgm` extension](docs/operations.md#public-realm-search) in the public schema.
 
 ```bash
-cargo run -p server
+DATABASE_URL="$SCHEMA_OWNER_URL" cargo run -p server --bin flagon-index -- migrate
+DATABASE_URL="$RUNTIME_URL" cargo run -p server
 ```
 
 For a local PostgreSQL container, set the required service identity variables
@@ -71,7 +74,7 @@ FLAGON_TEST_DATABASE_URL=postgres://localhost/flagon_openapi_test cargo test -p 
 
 Use a dedicated empty PostgreSQL database, separate from the service runtime.
 The ordinary schema test applies the current migrations and verifies that
-only the empty public Realm index, operator audit, admin credentials, and
+only the empty public Realm index, revision counter, cursors, limits, audit, admin credentials, and
 Diesel's migration ledger are present. Missing `FLAGON_TEST_DATABASE_URL` fails
 explicitly; the test is not skipped and requires no Docker daemon.
 

@@ -21,15 +21,26 @@ resuming service. An empty or absent list denies all signed reads. Replicas
 must share the same PostgreSQL database and schema for replay protection.
 Production should set `FLAGON_TRUST_DOMAIN` explicitly and
 `FLAGON_DEVELOPMENT_MODE=false`. See `.env.example` for the supported
-listener, CORS, connection-pool, and Realm query-rate-limit knobs. The
-fresh-install squash migration is applied at startup. Treat schema replacement
-as a development clean break, not as a production migration plan; recover an
-existing production database from a reviewed backup and migration procedure.
+listener, CORS, connection-pool, and Realm query-rate-limit knobs. Run the offline migration as described in [operations](operations.md).
+The production server requires the current schema before it can start.
 
-`/_flagon/admin/audit` and `audit/verify` require admin authentication.
-`FLAGON_ADMIN_TOKEN` is honored only when development mode is true. Production
-uses an active rotating HMAC credential from `admin_tokens`. Serve the API behind TLS and restrict
-browser CORS to trusted origins.
+The admin listener defaults to 127.0.0.1:7782 (FLAGON_ADMIN_BIND). Restrict
+access to operators over TLS. The nginx console proxies the same-origin
+/_flagon/admin/ path to FLAGON_ADMIN_UPSTREAM. Preserve the original path
+and query without rewriting or reordering. If using a separate trusted
+frontend, list serialized HTTP(S) origins separated by commas in
+FLAGON_CORS_ALLOW_ORIGIN. Do not put paths or wildcards in this list.
+
+Only development mode accepts FLAGON_ADMIN_TOKEN. Production accepts
+Authorization bearer credentials in the form
+"hmac:<key_id>:<unix_seconds>:<nonce>:<mac>". Use an active admin_tokens
+key with a 1–128 character ASCII identifier (letters, digits, dash, dot,
+underscore) and a fresh 16-byte random nonce encoded as 32 lowercase hex
+characters per request. Compute HMAC-SHA256 over the UTF-8 bytes of
+"<key_id>:<unix_seconds>:<nonce>:GET:<path_and_query>" and encode the tag
+in standard Base64 without padding. Send within the configured clock skew
+(1–60 seconds, default 60). Replay claims are shared across replicas.
+Never log credentials or forward a signing secret as a bearer token.
 
 Validate the release before exposure:
 

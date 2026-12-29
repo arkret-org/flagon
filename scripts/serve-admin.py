@@ -19,6 +19,9 @@ def main():
             super().do_GET()
         def end_headers(self):
             self.send_header('Cache-Control','no-store')
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:7782 http://localhost:7782; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Referrer-Policy', 'no-referrer')
             super().end_headers()
     print(f'Audit console at http://127.0.0.1:{args.port}',flush=True)
     http.server.ThreadingHTTPServer(('127.0.0.1',args.port),Handler).serve_forever()

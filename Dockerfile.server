@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/workspace/flagon/target \
     cargo build --locked --release -p server && \
-    cp target/release/server /usr/local/bin/server
+    cp target/release/server target/release/flagon-index /usr/local/bin/
 
 FROM debian:bookworm-slim AS runtime
 
@@ -36,6 +36,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/server /usr/local/bin/server
+COPY --from=builder /usr/local/bin/flagon-index /usr/local/bin/flagon-index
 
 RUN install -d -o 10001 -g 10001 /var/lib/flagon
 

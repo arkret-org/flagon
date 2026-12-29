@@ -19,19 +19,38 @@ CREATE TABLE directory_query_limits (
 CREATE INDEX directory_query_limits_expiry ON directory_query_limits (until_at);
 
 CREATE TABLE directory_cursors (
-    handle TEXT PRIMARY KEY,
+    handle TEXT COLLATE "C" PRIMARY KEY,
     expires_ms BIGINT NOT NULL,
+    reader TEXT COLLATE "C" NOT NULL,
     binding JSONB NOT NULL
 );
 CREATE INDEX directory_cursor_expiry ON directory_cursors (expires_ms);
 
+CREATE INDEX directory_cursor_reader_expiry ON directory_cursors (reader, expires_ms);
+
+-- The row lock orders revisions by commit, including concurrent writers.
+-- Unlike a sequence, an uncommitted writer cannot appear below a published cut.
+CREATE TABLE directory_revision (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    revision BIGINT NOT NULL DEFAULT 0
+);
+INSERT INTO directory_revision DEFAULT VALUES;
+
+CREATE FUNCTION directory_fold(value TEXT) RETURNS TEXT
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT normalize(lower(normalize(value) COLLATE "und-x-icu"));
+$$;
+
 CREATE TABLE directory_public_realm_entries (
-    realm_id TEXT PRIMARY KEY,
+    realm_id TEXT COLLATE "C" PRIMARY KEY,
     public_metadata JSONB,
     indexed_at TIMESTAMPTZ NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
     confirmed_public_at TIMESTAMPTZ,
     removed_at TIMESTAMPTZ,
+    revision BIGINT NOT NULL,
+    search_name TEXT GENERATED ALWAYS AS
+        (directory_fold(public_metadata->>'display_name')) STORED,
     CONSTRAINT directory_public_realm_state CHECK (
         (confirmed_public_at IS NOT NULL AND removed_at IS NULL
          AND public_metadata IS NOT NULL AND jsonb_typeof(public_metadata) = 'object'
@@ -46,6 +65,23 @@ CREATE TABLE directory_public_realm_entries (
         CHECK (confirmed_public_at IS NULL OR confirmed_public_at <= indexed_at)
 );
 
+CREATE FUNCTION stamp_directory_revision() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND
+       (NEW.realm_id, NEW.public_metadata, NEW.indexed_at, NEW.expires_at,
+        NEW.confirmed_public_at, NEW.removed_at) IS NOT DISTINCT FROM
+       (OLD.realm_id, OLD.public_metadata, OLD.indexed_at, OLD.expires_at,
+        OLD.confirmed_public_at, OLD.removed_at) THEN
+        NEW.revision := OLD.revision;
+    ELSE
+        UPDATE directory_revision SET revision = revision + 1 RETURNING revision INTO STRICT NEW.revision;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER directory_entry_revision BEFORE INSERT OR UPDATE ON directory_public_realm_entries
+    FOR EACH ROW EXECUTE FUNCTION stamp_directory_revision();
+
 CREATE INDEX directory_public_realm_expiry_idx ON directory_public_realm_entries (expires_at);
 CREATE INDEX directory_public_realm_active_idx ON directory_public_realm_entries (realm_id)
     WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
@@ -54,12 +90,19 @@ CREATE INDEX directory_public_realm_active_idx ON directory_public_realm_entries
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 CREATE INDEX directory_public_realm_display_name_trgm
     ON directory_public_realm_entries USING gin
-        ((public_metadata->>'display_name') public.gin_trgm_ops)
+        (search_name public.gin_trgm_ops)
     WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
 
-CREATE STATISTICS directory_public_realm_display_name_stats
-    ON ((public_metadata->>'display_name'))
-    FROM directory_public_realm_entries;
+-- Substrings shorter than a trigram still match anywhere in the name.
+CREATE FUNCTION directory_short_terms(name TEXT) RETURNS TEXT[]
+LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT ARRAY(SELECT substr(name, i, n)
+        FROM generate_series(1, char_length(name)) i CROSS JOIN generate_series(1, 2) n
+        WHERE i + n - 1 <= char_length(name));
+$$;
+CREATE INDEX directory_public_realm_short_terms
+    ON directory_public_realm_entries USING gin (directory_short_terms(search_name))
+    WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL;
 
 CREATE TABLE admin_tokens (
     key_id TEXT PRIMARY KEY,

@@ -7,6 +7,7 @@ use arkret_models_discovery::{
     DirectorySearchRealmsRequestBody, PublicRealmDirectoryEntry, PublicRealmMetadata,
 };
 use arkret_server::CursorBindingContext;
+use arkret_server::cursor_authority::CursorMintError;
 use arkret_wire::RealmId;
 use diesel::sql_types::{BigInt, Jsonb, Text, Timestamptz};
 use horme::RunQueryDsl;
@@ -35,13 +36,32 @@ mod public_row {
         #[diesel(sql_type = Timestamptz)]
         pub(super) expires_at: Timestamp,
     }
+    #[derive(diesel::QueryableByName)]
+    pub(super) struct SearchScope {
+        #[diesel(sql_type = Text)]
+        pub(super) needle: String,
+        #[diesel(sql_type = BigInt)]
+        pub(super) revision: i64,
+        #[diesel(sql_type = Timestamptz)]
+        pub(super) cut_at: Timestamp,
+    }
 }
-use public_row::PublicRealmRow;
+use public_row::{PublicRealmRow, SearchScope};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct SearchCursor {
+pub(super) struct SearchCursor {
     last_realm_id: String,
+    pub(super) revision: i64,
+    cut_at: Timestamp,
 }
+
+#[derive(Clone)]
+pub(crate) struct VerifiedReader {
+    pub source: arkret_wire::DidCoreId,
+    pub domain: arkret_wire::TrustDomainId,
+}
+
+const SNAPSHOT_TTL_MS: i64 = 300_000;
 
 impl TryFrom<PublicRealmRow> for PublicRealmDirectoryEntry {
     type Error = String;
@@ -96,22 +116,43 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    let mut needle = match body.validated_query() {
+    let needle = match body.validated_query() {
         Ok(query) => query,
         Err(error) => {
             ApiErrorCode::SchemaViolation.render(res, error.to_string());
             return;
         }
     };
-    // Use one normalized literal for limiting, cursor binding and matching.
-    // PostgreSQL handles non-ASCII case folding during ILIKE.
-    needle.make_ascii_lowercase();
+    let Ok(reader) = depot.get_typed::<VerifiedReader>() else {
+        ApiErrorCode::Unauthenticated.render(res, "verified reader required");
+        return;
+    };
+    // Use the same database collation as the indexed expression. PostgreSQL
+    // cannot store NUL, so keep that literal outside its text protocol.
+    let nul = needle.contains('\0');
+    let scope = match diesel::sql_query(
+        "SELECT directory_fold($1) AS needle, revision,
+            date_trunc('milliseconds',statement_timestamp()) AS cut_at FROM directory_revision",
+    )
+    .bind::<Text, _>(if nul { "" } else { &needle })
+    .get_result::<SearchScope>(&mut state.db().queries())
+    .await
+    {
+        Ok(scope) => scope,
+        Err(error) => {
+            super::shared::unavailable(state.metrics(), res, error.into());
+            return;
+        }
+    };
+    let needle = if nul { needle } else { scope.needle };
     if !enforce_search_needle_rate_limit(res, &state, &needle).await {
         return;
     }
     let limit = i64::from(body.limit.unwrap_or(20));
     let filter_digest = match arkret_server::cursor_filter_digest(&serde_json::json!({
         "operation": arkret_wire::ServiceOperationId::FIND_DIRECTORY_REALM_READ_SEARCH_V1,
+        "reader_domain":reader.domain.as_str(),
+        "service_domain":state.config().trust_domain,
         "query": needle,
         "limit": limit,
     })) {
@@ -122,15 +163,16 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
     let cursor_context = CursorBindingContext::new(
-        "anonymous",
+        reader.source.as_str(),
         None,
         state.service_core_id().clone(),
         filter_digest,
     );
-    let cursor = match body.cursor.as_deref() {
+    let (cursor, expires_ms) = match body.cursor.as_deref() {
         Some(token) => match super::shared::resolve(state.db(), token, &cursor_context).await {
-            Ok(result) => match result.and_then(|value| {
+            Ok(result) => match result.and_then(|(value, expires)| {
                 serde_json::from_value::<SearchCursor>(value)
+                    .map(|pos| (pos, expires))
                     .map_err(|_| arkret_server::CursorAuthorityError::IntegrityInvalid)
             }) {
                 Ok(cursor) => cursor,
@@ -140,18 +182,23 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 }
             },
             Err(error) => {
-                super::shared::unavailable(res, error);
+                super::shared::unavailable(state.metrics(), res, error);
                 return;
             }
         },
-        None => SearchCursor {
-            last_realm_id: String::new(),
-        },
+        None => (
+            SearchCursor {
+                last_realm_id: String::new(),
+                revision: scope.revision,
+                cut_at: scope.cut_at,
+            },
+            scope.cut_at.as_millisecond() + SNAPSHOT_TTL_MS,
+        ),
     };
-    let rows = match load_search_rows(state.db(), &cursor.last_realm_id, &needle, limit + 1).await {
+    let rows = match load_search_rows(state.db(), &cursor, &needle, limit + 1).await {
         Ok(rows) => rows,
         Err(error) => {
-            super::shared::unavailable(res, error);
+            super::shared::unavailable(state.metrics(), res, error);
             return;
         }
     };
@@ -170,19 +217,38 @@ pub async fn search_realms(req: &mut Request, depot: &mut Depot, res: &mut Respo
     if has_more {
         entries.truncate(limit as usize);
     }
+    if Timestamp::now().as_millisecond() >= expires_ms {
+        super::render_cursor_error(res, arkret_server::CursorAuthorityError::Expired);
+        return;
+    }
     let next_cursor = if has_more {
-        let position = serde_json::json!(SearchCursor {
+        let position = SearchCursor {
             last_realm_id: entries
                 .last()
                 .expect("a nonempty page precedes continuation")
                 .realm_id
                 .as_str()
                 .to_owned(),
-        });
-        match super::shared::mint(state.db(), cursor_context, position).await {
-            Ok(token) => Some(token),
+            ..cursor
+        };
+        match super::shared::mint(state.db(), cursor_context, &position, expires_ms, &entries).await
+        {
+            Ok(Ok(token)) => Some(token),
+            Ok(Err(CursorMintError::Invalid(error))) => {
+                super::render_cursor_error(res, error);
+                return;
+            }
+            Ok(Err(CursorMintError::CapacityExhausted { retry_after_ms })) => {
+                state.metrics().increment("cursor_capacity");
+                super::shared::busy(
+                    res,
+                    retry_after_ms.div_ceil(1000),
+                    "directory cursor capacity exhausted",
+                );
+                return;
+            }
             Err(error) => {
-                super::shared::unavailable(res, error);
+                super::shared::unavailable(state.metrics(), res, error);
                 return;
             }
         }
@@ -211,7 +277,7 @@ fn search_pattern(needle: &str) -> String {
 
 async fn load_search_rows(
     db: &crate::db::Db,
-    after: &str,
+    cursor: &SearchCursor,
     needle: &str,
     limit: i64,
 ) -> anyhow::Result<Vec<PublicRealmRow>> {
@@ -219,19 +285,34 @@ async fn load_search_rows(
     if needle.contains('\0') {
         return Ok(Vec::new());
     }
-    let pattern = search_pattern(needle);
-    let mut conn = db.queries();
-    let rows = diesel::sql_query(
-        "SELECT realm_id, public_metadata, indexed_at, expires_at \
-         FROM directory_public_realm_entries \
-         WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL AND confirmed_public_at <= now() AND expires_at > now() AND realm_id > $1 \
-           AND public_metadata->>'display_name' ILIKE $2 ESCAPE '!' \
-         ORDER BY realm_id LIMIT $3",
-    )
-    .bind::<Text, _>(after)
+    let short = needle.chars().count() < 3;
+    let predicate = if short {
+        "directory_short_terms(search_name) @> ARRAY[$2::text]"
+    } else {
+        "search_name LIKE $2 ESCAPE '!'"
+    };
+    let pattern = if short {
+        needle.to_owned()
+    } else {
+        search_pattern(needle)
+    };
+    // Only unchanged versions from the first page remain eligible. Never
+    // store or serve metadata from a removed or superseded confirmation.
+    let rows = diesel::sql_query(format!(
+        "SELECT realm_id, public_metadata, indexed_at, expires_at
+         FROM directory_public_realm_entries
+         WHERE removed_at IS NULL AND confirmed_public_at IS NOT NULL
+           AND confirmed_public_at <= least($5,statement_timestamp())
+           AND expires_at > greatest($5,statement_timestamp())
+           AND realm_id > $1 AND revision <= $4 AND {predicate}
+         ORDER BY realm_id LIMIT $3"
+    ))
+    .bind::<Text, _>(&cursor.last_realm_id)
     .bind::<Text, _>(pattern)
     .bind::<BigInt, _>(limit)
-    .load(&mut conn)
+    .bind::<BigInt, _>(cursor.revision)
+    .bind::<Timestamptz, _>(cursor.cut_at)
+    .load(&mut db.queries())
     .await?;
     Ok(rows)
 }
@@ -281,7 +362,7 @@ pub async fn resolve_realm(req: &mut Request, depot: &mut Depot, res: &mut Respo
             Err(error) => ApiErrorCode::InternalError.render(res, error),
         },
         Ok(None) => ApiErrorCode::NotFound.render(res, "not found"),
-        Err(error) => super::shared::unavailable(res, error),
+        Err(error) => super::shared::unavailable(state.metrics(), res, error),
     };
 }
 
@@ -371,7 +452,7 @@ mod tests {
                      WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
                        AND table_name <> '__diesel_schema_migrations') \
                     = ARRAY['admin_tokens', 'directory_audit', 'directory_cursors', \
-                            'directory_public_realm_entries', 'directory_query_limits'] AS only_current_tables_present",
+                            'directory_public_realm_entries', 'directory_query_limits', 'directory_revision'] AS only_current_tables_present",
         )
         .get_result(&mut conn)
         .await?;
@@ -381,7 +462,20 @@ mod tests {
             RealmId::new("ak:realm:AXXwKm5bWs7Plj3J5iRyqGeeNU99_oZCMnjtWom6sFeR".to_owned())?;
         drop(conn);
 
-        assert!(load_search_rows(&db, "", "x", 10).await?.is_empty());
+        assert!(
+            load_search_rows(
+                &db,
+                &SearchCursor {
+                    last_realm_id: String::new(),
+                    revision: 0,
+                    cut_at: Timestamp::now()
+                },
+                "x",
+                10
+            )
+            .await?
+            .is_empty()
+        );
         assert!(load_realm_row(&db, &realm_id).await?.is_none());
 
         use salvo::test::ResponseExt;

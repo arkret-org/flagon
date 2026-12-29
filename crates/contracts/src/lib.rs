@@ -5,6 +5,23 @@ pub use arkret_wire::DidCoreId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+pub fn admin_key_id_valid(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+pub fn admin_signing_input(
+    id: &str,
+    timestamp: i64,
+    nonce: &str,
+    method: &str,
+    target: &str,
+) -> String {
+    format!("{id}:{timestamp}:{nonce}:{method}:{target}")
+}
+
 /// Directory-local identifier of the credential that authenticated an admin
 /// request. It is not an Arkret principal identifier.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

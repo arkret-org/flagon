@@ -14,6 +14,12 @@ fn main() -> anyhow::Result<()> {
         .build()?
         .block_on(async move {
             let db = server::Db::connect(&database_url)?;
+            if matches!(
+                command,
+                server::index_maintenance::MaintenanceCommand::Migrate
+            ) {
+                return db.run_migrations(&database_url).await;
+            }
             let result = execute(&db, command).await?;
             println!("{}", serde_json::to_string(&result)?);
             Ok(())

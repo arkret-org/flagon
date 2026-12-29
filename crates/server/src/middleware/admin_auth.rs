@@ -1,20 +1,4 @@
-//! Admin bearer authentication with HMAC-SHA256 rotation support.
-//!
-//! Two credential forms are accepted, but the static bearer is limited
-//! to development mode:
-//!
-//! * **Development static bearer** — `Authorization: Bearer <FLAGON_ADMIN_TOKEN>`. Existing local
-//!   operator scripts and the in-process conformance harness continue to work while
-//!   `FLAGON_DEVELOPMENT_MODE=true`; production rejects this long-lived credential shape.
-//!
-//! * **Rotating HMAC** — `Authorization: Bearer hmac:<key_id>:<ts>:<mac_base64>`. The shared secret
-//!   is provisioned by row in `admin_tokens`. Clients compute `mac = HMAC_SHA256(secret,
-//!   format!("{key_id}:{ts}"))` and include the timestamp so flagon can drop replays after the
-//!   rotation window (default 30 minutes).
-//!
-//! The verification result carries the authentication method and the
-//! key id (when applicable) so the chained-audit writer can attribute
-//! every admin write to a specific credential.
+//! Development bearer or request-bound HMAC with replica-shared nonce admission.
 
 use arkret_canonical::Timestamp;
 use base64::Engine as _;
@@ -84,7 +68,7 @@ pub async fn verify_admin_credential(
     let raw = extract_bearer(req).ok_or(ApiErrorCode::Unauthenticated)?;
 
     if let Some(rest) = raw.strip_prefix("hmac:") {
-        return verify_rotating_hmac(state, rest).await;
+        return verify_rotating_hmac(req, state, rest).await;
     }
 
     if !static_admin_bearer_allowed(state.config().development_mode) {
@@ -123,37 +107,38 @@ fn extract_bearer(req: &Request) -> Option<&str> {
 }
 
 async fn verify_rotating_hmac(
+    req: &Request,
     state: &AppState,
     raw: &str,
 ) -> Result<AdminCredential, ApiErrorCode> {
-    // Wire format: `<key_id>:<unix_ts>:<base64(mac)>`. Splits are
-    // bounded so an oversized payload cannot allocate unbounded.
-    let mut parts = raw.splitn(3, ':');
+    let mut parts = raw.splitn(4, ':');
     let key_id = parts
         .next()
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|id| flagon_contracts::admin_key_id_valid(id))
         .ok_or(ApiErrorCode::Unauthenticated)?;
     let ts = parts
         .next()
-        .and_then(|value| value.trim().parse::<i64>().ok())
+        .and_then(|v| v.parse::<i64>().ok())
         .ok_or(ApiErrorCode::Unauthenticated)?;
+    let nonce = parts
+        .next()
+        .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(ApiErrorCode::Unauthenticated)?;
+    let target = req
+        .uri()
+        .path_and_query()
+        .ok_or(ApiErrorCode::Unauthenticated)?
+        .as_str();
     let mac_b64 = parts
         .next()
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 256)
         .ok_or(ApiErrorCode::Unauthenticated)?;
 
-    let signed_at =
-        arkret_canonical::Timestamp::from_parts(ts, 0).ok_or(ApiErrorCode::Unauthenticated)?;
-    let window = jiff::SignedDuration::try_from(state.config().admin_token_rotation_window)
-        .map_err(|_| ApiErrorCode::InternalError)?;
-    let now = arkret_canonical::Timestamp::now();
-    let drift = (now - signed_at).as_secs().abs();
-    if drift > window.as_secs() {
+    let window = state.config().admin_token_rotation_window.as_secs().min(60);
+    if Timestamp::now().as_second().abs_diff(ts) > window {
         return Err(ApiErrorCode::Unauthenticated);
     }
-
     let mac_bytes = STANDARD_NO_PAD
         .decode(mac_b64)
         .or_else(|_| base64::engine::general_purpose::STANDARD.decode(mac_b64))
@@ -162,10 +147,24 @@ async fn verify_rotating_hmac(
     let secret = lookup_admin_secret(state, key_id).await?;
     let mut mac =
         Hmac::<Sha256>::new_from_slice(&secret).map_err(|_| ApiErrorCode::InternalError)?;
-    mac.update(format!("{key_id}:{ts}").as_bytes());
+    mac.update(
+        flagon_contracts::admin_signing_input(key_id, ts, nonce, req.method().as_str(), target)
+            .as_bytes(),
+    );
     mac.verify_slice(&mac_bytes)
         .map_err(|_| ApiErrorCode::Unauthenticated)?;
 
+    // One claim per key across every endpoint and replica. The extra
+    // second covers both inclusive endpoints of the clock skew window.
+    let key = format!("admin-nonce:{key_id}:{nonce}");
+    if crate::query::shared::admit(state.admin_db(), &key, 1, 121)
+        .await
+        .map_err(|_| ApiErrorCode::InternalError)?
+        .is_some()
+        || Timestamp::now().as_second().abs_diff(ts) > window
+    {
+        return Err(ApiErrorCode::Unauthenticated);
+    }
     Ok(AdminCredential {
         method: AdminAuthMethod::RotatingHmac,
         key_id: Some(key_id.to_owned()),
@@ -177,7 +176,7 @@ async fn lookup_admin_secret(state: &AppState, key_id: &str) -> Result<Vec<u8>, 
 
     type AdminTokenRow = (Vec<u8>, Option<Timestamp>, Option<Timestamp>);
 
-    let mut conn = state.db().queries();
+    let mut conn = state.admin_db().queries();
     let now = arkret_canonical::Timestamp::now();
     let row: Option<AdminTokenRow> = t::admin_tokens
         .filter(t::key_id.eq(key_id))
@@ -212,7 +211,8 @@ impl Handler for AdminAuthHoop {
         res: &mut Response,
         ctrl: &mut FlowCtrl,
     ) {
-        if req.method().as_str() == "OPTIONS" {
+        if req.method() == salvo::http::Method::OPTIONS {
+            ctrl.call_next(req, depot, res).await;
             return;
         }
 
@@ -225,11 +225,16 @@ impl Handler for AdminAuthHoop {
             }
         };
 
+        if !crate::query::rate_limit::admin_limit(&state, req, res, false).await {
+            ctrl.skip_rest();
+            return;
+        }
         match verify_admin_credential(req, &state).await {
             Ok(credential) => {
                 depot.insert_typed(credential);
             }
             Err(error) => {
+                state.metrics().increment("admin_auth");
                 error.render(res, "admin bearer token required");
                 ctrl.skip_rest();
             }

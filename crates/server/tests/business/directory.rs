@@ -144,6 +144,7 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
         ("!_", vec![10]),
         (r"\", vec![9]),
         ("科研社区", vec![7, 8]),
+        ("研社", vec![7, 8]),
         ("频", vec![9]),
         ("ΟΣ", vec![11]),
         ("  CAFé_100%  ", vec![7, 9]),
@@ -170,7 +171,7 @@ async fn literal_search(db: &Db, state: &AppState) -> Result<()> {
         assert_eq!(body["has_more"], false);
     }
     let first = checked_json(
-        search(&service, json!({"query": "  CAFé_100%", "limit": 1})).await,
+        search(&service, json!({"query": "  CAFÉ_100%", "limit": 1})).await,
         StatusCode::OK,
     )
     .await?;
@@ -356,4 +357,152 @@ async fn literal_search_in_isolation() -> Result<()> {
         literal_search(db, state).await
     })
     .await
+}
+
+async fn check_frozen_search(db: &Db, state: &AppState, url: &str) -> Result<()> {
+    let service = server::service(state.clone());
+    let replica = server::service(AppState::new(config(url), Db::connect(url)?)?);
+    let add = async |i| {
+        sql(db, &format!(
+            "INSERT INTO directory_public_realm_entries(realm_id,public_metadata,indexed_at,expires_at,confirmed_public_at)
+             VALUES('{}',jsonb_build_object('display_name','public'),now()-interval '1 day',now()+interval '1 day',now()-interval '1 day')", realm(i))).await
+    };
+    for i in [1, 3, 4, 5, 6, 7, 8] {
+        add(i).await?;
+    }
+    let page = checked_json(
+        search(&service, json!({"query":"public","limit":1})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(page["realms"][0]["realm_id"], realm(1));
+    let token = page["next_cursor"].as_str().unwrap();
+    let body = json!({"query":"public","limit":1,"cursor":token});
+    let raw = arkret_canonical::canonical::canonical_json_string(&body)?;
+    rejection(
+        TestClient::post("https://directory.test/_arkret/find/directory/realms/search")
+            .raw_json(raw.clone())
+            .send(&replica)
+            .await,
+        StatusCode::UNAUTHORIZED,
+        "http_signature_required",
+    )
+    .await?;
+    rejection(
+        Signed::from_reader(
+            "search",
+            raw,
+            jiff::Timestamp::now().as_second(),
+            "did:web:second.test#directory",
+            &[63; 32],
+        )
+        .request()
+        .send(&replica)
+        .await,
+        StatusCode::BAD_REQUEST,
+        "cursor_integrity_invalid",
+    )
+    .await?;
+    add(2).await?;
+    sql(db,&format!("UPDATE directory_public_realm_entries SET public_metadata=jsonb_build_object('display_name','renamed public') WHERE realm_id='{}'",realm(3))).await?;
+    server::index_maintenance::execute(
+        db,
+        server::index_maintenance::MaintenanceCommand::Remove {
+            realm_id: arkret_wire::RealmId::new(realm(4))?,
+            reason: "withdrawn".into(),
+        },
+    )
+    .await?;
+    sql(db,&format!("UPDATE directory_public_realm_entries SET expires_at=now()-interval '1 second' WHERE realm_id='{}'",realm(5))).await?;
+    sql(db,&format!("UPDATE directory_public_realm_entries SET public_metadata=public_metadata WHERE realm_id='{}'",realm(6))).await?;
+    let first = arkret_server::CursorAuthority::decode_stream(token)?;
+    tokio::time::sleep(Duration::from_millis(8)).await;
+    for host in [&replica, &service] {
+        let second = checked_json(search(host, body.clone()).await, StatusCode::OK).await?;
+        assert_eq!(second["realms"][0]["realm_id"], realm(6));
+        let next = second["next_cursor"].as_str().unwrap();
+        let decoded = arkret_server::CursorAuthority::decode_stream(next)?;
+        assert_eq!(decoded.expires_at, first.expires_at);
+        assert!(decoded.issued_at > first.issued_at);
+        let third = checked_json(
+            search(&service, json!({"query":"public","limit":1,"cursor":next})).await,
+            StatusCode::OK,
+        )
+        .await?;
+        assert_eq!(third["realms"][0]["realm_id"], realm(7));
+    }
+    let current = checked_json(
+        search(&replica, json!({"query":"public"})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(current["realms"][1]["realm_id"], realm(2));
+    assert_eq!(
+        current["realms"][2]["public_metadata"]["display_name"],
+        "renamed public"
+    );
+    let mut expired = first;
+    expired.issued_at -= jiff::SignedDuration::from_secs(301);
+    expired.expires_at -= jiff::SignedDuration::from_secs(301);
+    rejection(
+        search(
+            &service,
+            json!({"query":"public","limit":1,"cursor":expired.encode()?}),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "cursor_expired",
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn frozen_search_excludes_new_and_changed_entries_across_replicas() -> Result<()> {
+    isolated(async |db, state, url, _| check_frozen_search(db, state, url).await).await
+}
+
+async fn check_capacity(db: &Db, state: &AppState) -> Result<()> {
+    seed_realms(db).await?;
+    let service = server::service(state.clone());
+    let page = checked_json(
+        search(&service, json!({"query":"public","limit":1})).await,
+        StatusCode::OK,
+    )
+    .await?;
+    sql(db,"INSERT INTO directory_cursors SELECT i::text, (extract(epoch FROM now())*1000)::bigint+45000,
+            'ak:did_core:web:reader.test','{}'::jsonb FROM generate_series(1,2047) i").await?;
+    let full = search(&service, json!({"query":"public","limit":1})).await;
+    let wait = full.headers()["retry-after"].to_str()?.parse::<u64>()?;
+    assert!((40..=45).contains(&wait));
+    checked_json(full, StatusCode::SERVICE_UNAVAILABLE).await?;
+    checked_json(
+        search(
+            &service,
+            json!({"query":"public","limit":1,"cursor":page["next_cursor"]}),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await?;
+    sql(db,"UPDATE directory_cursors SET reader='other' WHERE reader='ak:did_core:web:reader.test' AND binding='{}'").await?;
+    sql(db,"INSERT INTO directory_cursors SELECT i::text, (extract(epoch FROM now())*1000)::bigint+25000,
+            'other','{}'::jsonb FROM generate_series(2048,16383) i").await?;
+    let full = search(&service, json!({"query":"public","limit":1})).await;
+    assert!((20..=25).contains(&full.headers()["retry-after"].to_str()?.parse::<u64>()?));
+    checked_json(full, StatusCode::SERVICE_UNAVAILABLE).await?;
+    let metrics = TestClient::get("https://local/metrics")
+        .send(&server::metrics_service(state.clone()))
+        .await
+        .take_string()
+        .await?;
+    assert!(metrics.contains("flagon_active_cursors 16384"));
+    assert!(metrics.contains("flagon_rejections_total{reason=\"cursor_capacity\"} 2"));
+    assert!(metrics.contains("flagon_http_responses_total{status=\"503\"} 2"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn capacity_uses_earliest_expiry_and_preserves_live_handles() -> Result<()> {
+    isolated(async |db, state, _, _| check_capacity(db, state).await).await
 }

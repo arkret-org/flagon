@@ -17,7 +17,9 @@ use arkret_models_discovery::{
 };
 use arkret_wire::TrustDomainId;
 use salvo::prelude::*;
-use serde_json::{Value as JsonValue, json};
+use serde_json::Value as JsonValue;
+#[cfg(test)]
+use serde_json::json;
 
 use crate::config::AppConfig;
 use crate::state::AppState;
@@ -119,22 +121,7 @@ pub(crate) fn build_describe_response_value(cfg: &AppConfig) -> Result<JsonValue
     }];
     let supported_features = Vec::new();
 
-    // `authentication_metadata` advertises the admin HMAC surface. The read-only
-    // service has no protocol ingest transport; static bearer
-    // auth is development-only. Admin descriptors ride in `x_flagon_*` extension keys
-    // (`authentication_metadata` is `additionalProperties: true`).
-    let mut authentication_metadata = AuthenticationMetadata::minimal();
-    authentication_metadata
-        .extra
-        .insert(
-            "x_flagon_admin".to_owned(),
-            json!({
-                "kind": "rotating_hmac",
-                "required": true,
-                "development_static_bearer": cfg.development_mode && cfg.admin_token.is_some(),
-            }),
-        )
-        .expect("x_flagon_admin is a valid extension key");
+    let authentication_metadata = AuthenticationMetadata::minimal();
 
     let limits = ServerLimits::default();
 
@@ -213,6 +200,7 @@ mod tests {
         AppConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             metrics_bind: "127.0.0.1:9095".parse().unwrap(),
+            admin_bind: "127.0.0.1:0".parse().unwrap(),
             public_base_url: "http://directory.test".to_owned(),
             service_id: arkret_wire::DidCoreId::new("ak:did_core:web:directory.test")
                 .expect("valid service id"),
@@ -225,9 +213,9 @@ mod tests {
             trust_domain: "ak:trust_domain:local.test".to_owned(),
             reader_keys: Default::default(),
             database_url: "postgres://localhost/flagon".to_owned(),
-            cors_allow_origin: None,
+            cors_allow_origins: vec![],
             admin_token: None,
-            admin_token_rotation_window: Duration::from_secs(1800),
+            admin_token_rotation_window: Duration::from_secs(60),
             development_mode,
             query_max_queries_per_ip_per_min: 0,
             query_max_resolves_per_resource_per_min: 0,

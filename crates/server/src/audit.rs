@@ -179,14 +179,30 @@ pub async fn record_on_connection(
 }
 
 pub async fn verify_chain(db: &Db) -> anyhow::Result<AuditChainVerificationVerdict> {
-    let mut conn = db.get().await?;
-    conn.transaction::<_, anyhow::Error, _>(async |conn| {
-        diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *conn)
-            .await?;
-        verify_snapshot(conn).await
-    })
-    .await
+    verify_with_budget(db, std::time::Duration::from_secs(30)).await
+}
+
+async fn verify_with_budget(
+    db: &Db,
+    budget: std::time::Duration,
+) -> anyhow::Result<AuditChainVerificationVerdict> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut conn = tokio::time::timeout_at(deadline, db.get()).await??;
+    let result = tokio::time::timeout_at(
+        deadline,
+        conn.transaction::<_, anyhow::Error, _>(async |conn| {
+            diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(&mut *conn)
+                .await?;
+            verify_snapshot(conn).await
+        }),
+    )
+    .await;
+    if result.is_err() {
+        // Never recycle an interrupted transaction.
+        drop(crate::db::PgPooledConnection::take(conn));
+    }
+    result.map_err(|_| anyhow::anyhow!("audit verification deadline exceeded"))?
 }
 
 async fn verify_snapshot(
@@ -381,4 +397,25 @@ fn chain_failure(
             actual: actual.map(lower_hex),
         }),
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn audit_deadline_includes_checkout_and_releases_capacity() -> anyhow::Result<()> {
+    let url = std::env::var("FLAGON_TEST_DATABASE_URL")?;
+    let db = Db::connect_with(
+        &url,
+        &crate::config::DbPoolConfig {
+            max_size: 1,
+            ..Default::default()
+        },
+    )?;
+    let held = db.get().await?;
+    let error = verify_with_budget(&db, std::time::Duration::from_millis(10))
+        .await
+        .unwrap_err();
+    assert!(error.is::<tokio::time::error::Elapsed>());
+    drop(held);
+    assert!(db.get().await.is_ok());
+    Ok(())
 }

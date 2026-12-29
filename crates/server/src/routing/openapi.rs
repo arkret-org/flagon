@@ -127,8 +127,6 @@ mod tests {
                 "/_arkret/find/directory/describe",
                 "/_arkret/find/directory/realms/resolve",
                 "/_arkret/find/directory/realms/search",
-                "/_flagon/admin/audit",
-                "/_flagon/admin/audit/verify",
                 "/health",
                 "/readyz",
             ])

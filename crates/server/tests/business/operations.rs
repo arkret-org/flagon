@@ -2,9 +2,14 @@ use super::*;
 
 fn signed_token(key: &str, secret: &[u8], timestamp: i64) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
-    mac.update(format!("{key}:{timestamp}").as_bytes());
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nonce = format!(
+        "{:032x}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    mac.update(format!("{key}:{timestamp}:{nonce}:GET:/_flagon/admin/audit").as_bytes());
     format!(
-        "hmac:{key}:{timestamp}:{}",
+        "hmac:{key}:{timestamp}:{nonce}:{}",
         STANDARD_NO_PAD.encode(mac.finalize().into_bytes())
     )
 }
@@ -18,14 +23,14 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
     let mut production = state.config().clone();
     production.development_mode = false;
     let production = AppState::new(production, db.clone())?;
-    let service = server::service(production.clone());
+    let service = server::admin_service(production.clone());
     let token = signed_token(
         "key-a",
         &[1, 2, 3, 4],
         arkret_canonical::Timestamp::now().as_second(),
     );
     let credential = server::middleware::verify_admin_credential(
-        &TestClient::get("https://local/")
+        &TestClient::get("https://local/_flagon/admin/audit")
             .bearer_auth(&token)
             .build(),
         &production,
@@ -37,6 +42,26 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         credential.authenticated_credential_id().as_str(),
         "admin:key-a"
     );
+    let fresh = || {
+        signed_token(
+            "key-a",
+            &[1, 2, 3, 4],
+            arkret_canonical::Timestamp::now().as_second(),
+        )
+    };
+    let token = fresh();
+    for suffix in ["?limit=4", "/verify"] {
+        checked_json(
+            TestClient::get(format!(
+                "https://directory.test/_flagon/admin/audit{suffix}"
+            ))
+            .bearer_auth(&token)
+            .send(&service)
+            .await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+    }
     checked_json(
         TestClient::get("https://directory.test/_flagon/admin/audit")
             .bearer_auth(&token)
@@ -45,7 +70,21 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         StatusCode::OK,
     )
     .await?;
+    let replica = server::admin_service(AppState::new(production.config().clone(), db.clone())?);
+    checked_json(
+        TestClient::get("https://directory.test/_flagon/admin/audit")
+            .bearer_auth(&token)
+            .send(&replica)
+            .await,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await?;
     for bad in [
+        signed_token(
+            "key-a",
+            &[1, 2, 3, 4],
+            arkret_canonical::Timestamp::now().as_second() - 61,
+        ),
         "local-test-operator".to_owned(),
         "hmac:".into(),
         "hmac:key-a:bad:AA".into(),
@@ -84,7 +123,7 @@ async fn admin_credentials(db: &Db, state: &AppState) -> Result<()> {
         .await?;
         checked_json(
             TestClient::get("https://directory.test/_flagon/admin/audit")
-                .bearer_auth(&token)
+                .bearer_auth(fresh())
                 .send(&service)
                 .await,
             StatusCode::UNAUTHORIZED,
@@ -343,6 +382,50 @@ async fn query_limits_in_isolation() -> Result<()> {
     isolated(async |db, state, _url, _schema| {
         super::directory::seed_realms(db).await?;
         query_limits(db, state).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn admin_limits_and_listener_separation() -> Result<()> {
+    isolated(async |_, state, _, _| {
+        let api = server::admin_service(state.clone());
+        let verify = || {
+            TestClient::get("https://local/_flagon/admin/audit/verify")
+                .bearer_auth("local-test-operator")
+        };
+        checked_json(
+            verify().send(&server::service(state.clone())).await,
+            StatusCode::NOT_FOUND,
+        )
+        .await?;
+        for _ in 0..6 {
+            checked_json(verify().send(&api).await, StatusCode::OK).await?;
+        }
+        let denied = verify().send(&api).await;
+        assert!(denied.headers().contains_key("retry-after"));
+        checked_json(denied, StatusCode::TOO_MANY_REQUESTS).await?;
+        assert_eq!(state.admin_db().pool_stats().max_size, 4);
+        for _ in 7..60 {
+            checked_json(
+                TestClient::get("https://local/_flagon/admin/audit")
+                    .send(&api)
+                    .await,
+                StatusCode::UNAUTHORIZED,
+            )
+            .await?;
+        }
+        checked_json(
+            TestClient::get("https://local/_flagon/admin/audit")
+                .send(&api)
+                .await,
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+        .await?;
+        let text = state.metrics().render_prometheus();
+        assert!(text.contains("flagon_audit_last_verification 1"));
+        assert!(text.contains("admin_auth"));
+        Ok(())
     })
     .await
 }

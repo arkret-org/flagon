@@ -190,6 +190,11 @@ button:disabled {
   color: #9d2f2f;
 }
 
+.table-wrap:focus-visible {
+  outline: 2px solid #185963;
+  outline-offset: 2px;
+}
+
 .table-wrap {
   width: 100%;
   overflow: auto;

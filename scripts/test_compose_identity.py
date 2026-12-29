@@ -41,6 +41,16 @@ class ComposeIdentityTests(unittest.TestCase):
         self.assertEqual({key: container[key] for key in IDENTITY}, IDENTITY)
         self.assertNotIn("FLAGON_SERVICE_ID", container)
 
+    def test_admin_proxy_uses_private_listener(self):
+        result = self.render(IDENTITY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        services = json.loads(result.stdout)["services"]
+        backend = services["flagon-server"]
+        self.assertEqual(backend["environment"]["FLAGON_ADMIN_BIND"], "0.0.0.0:7782")
+        self.assertEqual([port["target"] for port in backend["ports"]], [7781])
+        self.assertEqual(services["flagon-admin"]["environment"]["FLAGON_ADMIN_UPSTREAM"],
+                         "http://flagon-server:7782")
+
     def test_each_missing_or_empty_identity_component_fails_before_startup(self):
         for key in IDENTITY:
             for missing in (True, False):
