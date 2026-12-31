@@ -25,7 +25,7 @@ state.
 
 Prerequisites:
 
-- Rust 1.99 or newer.
+- Rust 1.100 or newer.
 - PostgreSQL 14 or newer.
 - `diesel_cli` with Postgres support.
 - A sibling `../arkret-rust-sdk` checkout matching the version required by
