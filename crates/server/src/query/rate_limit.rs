@@ -18,6 +18,7 @@ use std::time::Duration;
 use salvo::http::header;
 use salvo::prelude::*;
 
+use super::shared::BucketStage;
 use crate::error::ApiErrorCode;
 use crate::state::AppState;
 
@@ -31,7 +32,16 @@ pub async fn enforce_query_rate_limit(req: &Request, res: &mut Response, state: 
     }
     let ip = resolve_client_ip(req, state);
     let key = format!("query-ip:{ip}");
-    check(state, state.db(), res, key, max, "query_ip").await
+    check(
+        state,
+        state.db(),
+        res,
+        key,
+        max,
+        "query_ip",
+        BucketStage::First,
+    )
+    .await
 }
 
 /// Per-Realm resolve rate limit so one identifier cannot be probed at
@@ -46,7 +56,16 @@ pub async fn enforce_resolve_rate_limit(
         return true;
     }
     let key = format!("query-resolve:{}", resource_id.trim());
-    check(state, state.db(), res, key, max, "resolve_resource").await
+    check(
+        state,
+        state.db(),
+        res,
+        key,
+        max,
+        "resolve_resource",
+        BucketStage::Subsequent,
+    )
+    .await
 }
 
 /// Per-search-needle rate limit. Caps how fast a single query string can be
@@ -65,7 +84,16 @@ pub async fn enforce_search_needle_rate_limit(
         "query-search-needle:{}",
         arkret_canonical::canonical::sha256_hex_from_slices(&[needle.as_bytes()])
     );
-    check(state, state.db(), res, key, max, "search_needle").await
+    check(
+        state,
+        state.db(),
+        res,
+        key,
+        max,
+        "search_needle",
+        BucketStage::Subsequent,
+    )
+    .await
 }
 
 #[derive(Clone)]
@@ -135,7 +163,16 @@ pub(crate) async fn admin_limit(
         ("admin_ip", 60)
     };
     let key = format!("{name}:{}", resolve_client_ip(req, state));
-    check(state, state.admin_db(), res, key, max, name).await
+    check(
+        state,
+        state.admin_db(),
+        res,
+        key,
+        max,
+        name,
+        BucketStage::First,
+    )
+    .await
 }
 
 async fn check(
@@ -145,8 +182,9 @@ async fn check(
     key: String,
     max: u32,
     reason: &'static str,
+    stage: BucketStage,
 ) -> bool {
-    match super::shared::admit(db, &key, max, 60).await {
+    match super::shared::admit(db, &key, max, 60, stage).await {
         Ok(None) => true,
         Ok(Some(retry_after)) => {
             state.metrics().increment(reason);
@@ -169,7 +207,12 @@ pub(crate) async fn claim_transport_nonce(
 ) -> Option<bool> {
     let seconds = 2 * arkret_signatures::http_signature::HTTP_SIGNATURE_CREATED_SKEW_SECONDS + 1;
     let key = format!("directory-transport:{digest}");
-    match super::shared::admit(state.db(), &key, 1, seconds).await {
+    let stage = if state.config().query_max_queries_per_ip_per_min == 0 {
+        BucketStage::First
+    } else {
+        BucketStage::Subsequent
+    };
+    match super::shared::admit(state.db(), &key, 1, seconds, stage).await {
         Ok(wait) => Some(wait.is_none()),
         Err(error) => {
             super::shared::unavailable(state.metrics(), res, error);

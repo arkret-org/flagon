@@ -163,10 +163,16 @@ async fn verify_rotating_hmac(
     // One claim per key across every endpoint and replica. The extra
     // second covers both inclusive endpoints of the clock skew window.
     let key = format!("admin-nonce:{key_id}:{nonce}");
-    if crate::query::shared::admit(state.admin_db(), &key, 1, 121)
-        .await
-        .map_err(|_| ApiErrorCode::InternalError)?
-        .is_some()
+    if crate::query::shared::admit(
+        state.admin_db(),
+        &key,
+        1,
+        121,
+        crate::query::shared::BucketStage::First,
+    )
+    .await
+    .map_err(|_| ApiErrorCode::InternalError)?
+    .is_some()
         || Timestamp::now().as_second().abs_diff(ts) > window
         || valid_until.is_some_and(|end| end <= Timestamp::now())
     {

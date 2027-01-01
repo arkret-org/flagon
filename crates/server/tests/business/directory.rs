@@ -577,3 +577,76 @@ async fn withdrawal_during_issuance_rechecks_the_page_and_lookahead() -> Result<
         Ok(())
     }).await
 }
+
+#[tokio::test]
+async fn replicas_competing_for_the_last_cursor_share_one_capacity_decision() -> Result<()> {
+    isolated(async |db, state, url, _| {
+        seed_realms(db).await?;
+        sql(db, "INSERT INTO directory_cursors
+                 SELECT i::text, (extract(epoch FROM now())*1000)::bigint + 45000, 'reader-'||i, '{}'::jsonb
+                 FROM generate_series(1,16383) i").await?;
+        let first = server::service(state.clone());
+        let second = server::service(AppState::new(config(url), Db::connect(url)?)?);
+        let body = json!({"query":"public", "limit":1});
+        let (a,b) = tokio::join!(search(&first, body.clone()), search(&second, body));
+        let (ok, full) = if a.status_code == Some(StatusCode::SERVICE_UNAVAILABLE) { (b,a) } else { (a,b) };
+        assert!(checked_json(ok, StatusCode::OK).await?["next_cursor"].is_string());
+        let wait = full.headers()["retry-after"].to_str()?.parse::<u64>()?;
+        assert!((35..=45).contains(&wait));
+        checked_json(full, StatusCode::SERVICE_UNAVAILABLE).await?;
+        sql(db, "DO $$ BEGIN IF (SELECT count(*) FROM directory_cursors) <> 16384
+             THEN RAISE EXCEPTION 'cursor capacity changed'; END IF; END $$").await?;
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn each_public_request_prunes_at_most_one_batch_of_expired_buckets() -> Result<()> {
+    isolated(async |db, state, _, _| {
+        seed_realms(db).await?;
+        for (ip_max, resource_max, invalid) in [(8,8,false), (0,8,false), (8,0,false), (0,0,false), (8,8,true)] {
+            sql(db,"DELETE FROM directory_query_limits").await?;
+            sql(db,"INSERT INTO directory_query_limits SELECT sha256(convert_to(i::text,'UTF8')), now() - interval '1 minute', 1 FROM generate_series(1,96) i").await?;
+            let mut config = state.config().clone();
+            config.query_max_queries_per_ip_per_min = ip_max;
+            config.query_max_resolves_per_resource_per_min = resource_max;
+            let service = server::service(AppState::new(config,db.clone())?);
+            if invalid {
+                let expired = Signed::raw("search", r#"{"query":"public"}"#.to_owned(), 1);
+                checked_json(expired.request().send(&service).await, StatusCode::UNAUTHORIZED).await?;
+            } else {
+                checked_json(search(&service, json!({"query":"public"})).await, StatusCode::OK).await?;
+            }
+            sql(db, "DO $$ BEGIN IF (SELECT count(*) FROM directory_query_limits WHERE until_at <= now()) <> 64
+                 THEN RAISE EXCEPTION 'expected one cleanup'; END IF; END $$").await?;
+            for _ in 0..2 {
+                checked_json(search(&service, json!({"query":"public"})).await, StatusCode::OK).await?;
+            }
+            sql(db, "DO $$ BEGIN IF EXISTS (SELECT FROM directory_query_limits WHERE until_at <= now())
+                 THEN RAISE EXCEPTION 'expired buckets did not drain'; END IF; END $$").await?;
+        }
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+async fn public_admission_fails_closed_when_rate_buckets_are_unavailable() -> Result<()> {
+    isolated(async |db, state, _, _| {
+        seed_realms(db).await?;
+        sql(
+            db,
+            "ALTER TABLE directory_query_limits RENAME TO unavailable_limits",
+        )
+        .await?;
+        for ip_max in [0, 8] {
+            let mut config = state.config().clone();
+            config.query_max_queries_per_ip_per_min = ip_max;
+            let service = server::service(AppState::new(config, db.clone())?);
+            let rejected = search(&service, json!({"query":"public"})).await;
+            assert_eq!(rejected.headers()["retry-after"], "1");
+            checked_json(rejected, StatusCode::SERVICE_UNAVAILABLE).await?;
+        }
+        Ok(())
+    })
+    .await
+}
