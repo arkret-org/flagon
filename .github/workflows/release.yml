@@ -82,7 +82,10 @@ jobs:
       - name: Configure static Windows OpenSSL
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.ci/configure-windows-openssl.ps1
+        run: |
+          $root = Join-Path $env:ProgramFiles 'OpenSSL'
+          if (!(Test-Path -LiteralPath $root)) { $root = Join-Path $env:ProgramFiles 'OpenSSL-Win64' }
+          ./.ci/configure-windows-openssl.ps1 -OpenSSLRoot $root
       - name: Configure macOS OpenSSL
         if: runner.os == 'macOS'
         shell: bash
