@@ -43,6 +43,7 @@ fn config(database_url: &str) -> AppConfig {
         query_max_queries_per_ip_per_min: 0,
         query_max_resolves_per_resource_per_min: 0,
         db_pool: server::config::DbPoolConfig::default(),
+        admin_db_pool_max_size: 4,
         trusted_proxy: None,
         deployment_profiles: Vec::new(),
         pq_hybrid_tls_probe: None,

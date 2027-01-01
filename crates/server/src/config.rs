@@ -218,6 +218,8 @@ pub struct AppConfig {
     /// these as env vars; see `docs/scaling.md` for sizing guidance and
     /// `Db::connect_with` for the live behaviour.
     pub db_pool: DbPoolConfig,
+    /// Separate audit pool, limited to four connections.
+    pub admin_db_pool_max_size: u32,
     /// P5 — list of IPs that are allowed to inject `X-Forwarded-For`
     /// (or equivalent) when the rate-limiter resolves a client address.
     /// When unset, the rate-limiter trusts `req.remote_addr()` only.
@@ -361,6 +363,10 @@ impl AppConfig {
 
         // P2E.6 — db pool tunables.
         let defaults = DbPoolConfig::default();
+        let admin_db_pool_max_size = read_u32(env, "FLAGON_ADMIN_DB_POOL_MAX_SIZE", 4)?;
+        if !(1..=4).contains(&admin_db_pool_max_size) {
+            anyhow::bail!("FLAGON_ADMIN_DB_POOL_MAX_SIZE must be between 1 and 4");
+        }
         let pool_max = read_u32(env, "FLAGON_DB_POOL_MAX_SIZE", defaults.max_size)?;
         if pool_max == 0 {
             anyhow::bail!("FLAGON_DB_POOL_MAX_SIZE must be > 0");
@@ -430,6 +436,7 @@ impl AppConfig {
             query_max_queries_per_ip_per_min,
             query_max_resolves_per_resource_per_min,
             db_pool,
+            admin_db_pool_max_size,
             trusted_proxy,
             deployment_profiles,
             pq_hybrid_tls_probe,
@@ -527,6 +534,7 @@ mod tests {
             ("FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN", "100"),
             ("FLAGON_QUERY_MAX_RESOLVES_PER_RESOURCE_PER_MIN", "20"),
             ("FLAGON_DB_POOL_MAX_SIZE", "2"),
+            ("FLAGON_ADMIN_DB_POOL_MAX_SIZE", "2"),
             ("FLAGON_DB_POOL_CONNECTION_TIMEOUT_SECS", "1"),
             ("FLAGON_TRUSTED_PROXY", "127.0.0.1, ::1"),
         ] {
@@ -534,6 +542,7 @@ mod tests {
         }
         let good = AppConfig::from_settings(&env)?;
         assert!(good.admin_token.is_none());
+        assert_eq!(good.admin_db_pool_max_size, 2);
         assert_eq!(good.admin_token_rotation_window, Duration::from_secs(1));
         assert_eq!(good.trusted_proxy.as_ref().unwrap().len(), 2);
         for (key, invalid, restore) in [
@@ -544,6 +553,8 @@ mod tests {
             ("FLAGON_TRUST_DOMAIN", "bad", "ak:trust_domain:local.test"),
             ("FLAGON_DEVELOPMENT_MODE", "maybe", "false"),
             ("FLAGON_DB_POOL_MAX_SIZE", "0", "2"),
+            ("FLAGON_ADMIN_DB_POOL_MAX_SIZE", "0", "2"),
+            ("FLAGON_ADMIN_DB_POOL_MAX_SIZE", "5", "2"),
             (
                 "FLAGON_QUERY_MAX_QUERIES_PER_IP_PER_MIN",
                 "4294967296",

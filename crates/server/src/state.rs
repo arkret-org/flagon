@@ -30,7 +30,11 @@ impl AppState {
     pub fn new(config: AppConfig, db: Db) -> anyhow::Result<Self> {
         let service_core_id = config.service_id.clone();
         let metrics = Metrics::default();
-        let admin_db = Db::admin(&config.database_url, &config.db_pool)?;
+        let admin_db = Db::admin(
+            &config.database_url,
+            &config.db_pool,
+            config.admin_db_pool_max_size,
+        )?;
         Ok(Self {
             inner: Arc::new(Inner {
                 config,

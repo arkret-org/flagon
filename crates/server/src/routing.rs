@@ -579,6 +579,7 @@ mod tests {
             query_max_queries_per_ip_per_min: 0,
             query_max_resolves_per_resource_per_min: 0,
             db_pool: crate::config::DbPoolConfig::default(),
+            admin_db_pool_max_size: 4,
             trusted_proxy: None,
             deployment_profiles: vec!["ak.profile.sovereign_deployment.v1".into()],
             pq_hybrid_tls_probe: None,

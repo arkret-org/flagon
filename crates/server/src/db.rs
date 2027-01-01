@@ -55,9 +55,9 @@ impl Db {
         Self::pool_with_timeout(database_url, pool, "SET statement_timeout = '3s'")
     }
 
-    pub fn admin(database_url: &str, config: &DbPoolConfig) -> anyhow::Result<Self> {
+    pub fn admin(database_url: &str, config: &DbPoolConfig, max_size: u32) -> anyhow::Result<Self> {
         let pool = DbPoolConfig {
-            max_size: 4,
+            max_size,
             ..config.clone()
         };
         Self::pool_with_timeout(database_url, &pool, "SET statement_timeout = '15s'")
